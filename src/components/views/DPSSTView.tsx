@@ -83,6 +83,7 @@ export function DPSSTView() {
   const [empresaFiltro, setEmpresaFiltro] = useState<string>('todos');
   const [statusFuncFiltro, setStatusFuncFiltro] = useState<string>('todos');
   const [buscaFunc, setBuscaFunc] = useState<string>('');
+  const [somenteInconsistencias, setSomenteInconsistencias] = useState<boolean>(false);
 
   // Modais
   const [funcionarioSelecionado, setFuncionarioSelecionado] = useState<DPFuncionario | null>(null);
@@ -107,6 +108,108 @@ export function DPSSTView() {
   const [configEmpresaModalOpen, setConfigEmpresaModalOpen] = useState(false);
   const [empresaEmEdicao, setEmpresaEmEdicao] = useState<DPEmpresaConfig | null>(null);
   const [anexoVisualizando, setAnexoVisualizando] = useState<DPAnexoOcorrencia | null>(null);
+  const [documentoVisualizando, setDocumentoVisualizando] = useState<{
+    nome: string;
+    urlOriginal: string;
+    blobUrl: string;
+    isPdf: boolean;
+    isImage: boolean;
+    isObjectUrl: boolean;
+    erro?: string;
+  } | null>(null);
+
+  const fecharDocumentoVisualizador = () => {
+    setDocumentoVisualizando(prev => {
+      if (prev?.isObjectUrl && prev.blobUrl) {
+        try {
+          URL.revokeObjectURL(prev.blobUrl);
+        } catch {}
+      }
+      return null;
+    });
+  };
+
+  // Converte data: URL (base64 de PDF/imagem) em Blob URL real para abrir sem bloqueio de segurança no Chrome/Edge/Safari
+  const abrirDocumentoVisualizador = (url?: string, nomeSugerido?: string) => {
+    const nome = (nomeSugerido || 'Documento_Anexado').trim();
+    if (!url || !url.trim()) {
+      mostrarToastDP('Nenhum arquivo encontrado neste registro. Anexe o documento novamente.');
+      return;
+    }
+
+    const raw = url.trim();
+    const isDataUrl = raw.startsWith('data:');
+
+    if (isDataUrl) {
+      try {
+        const commaIdx = raw.indexOf(',');
+        if (commaIdx === -1) throw new Error('Formato de arquivo inválido');
+
+        const header = raw.slice(0, commaIdx);
+        const base64Data = raw.slice(commaIdx + 1).replace(/\s/g, '');
+        const mimeMatch = header.match(/^data:([^;]+)/i);
+        let mime = mimeMatch ? mimeMatch[1].toLowerCase() : 'application/octet-stream';
+
+        // Infere MIME pela extensão caso tenha sido salvo como octet-stream
+        if (mime === 'application/octet-stream' || !mime) {
+          const lowerName = nome.toLowerCase();
+          if (lowerName.endsWith('.pdf')) mime = 'application/pdf';
+          else if (lowerName.endsWith('.png')) mime = 'image/png';
+          else if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) mime = 'image/jpeg';
+          else if (lowerName.endsWith('.webp')) mime = 'image/webp';
+        }
+
+        const byteChars = atob(base64Data);
+        const byteNumbers = new Uint8Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }
+        const blob = new Blob([byteNumbers], { type: mime });
+        const blobUrl = URL.createObjectURL(blob);
+
+        const isPdf = mime.includes('pdf') || nome.toLowerCase().endsWith('.pdf');
+        const isImage = mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(nome);
+
+        setDocumentoVisualizando(prev => {
+          if (prev?.isObjectUrl && prev.blobUrl) {
+            try { URL.revokeObjectURL(prev.blobUrl); } catch {}
+          }
+          return {
+            nome,
+            urlOriginal: raw,
+            blobUrl,
+            isPdf,
+            isImage,
+            isObjectUrl: true
+          };
+        });
+        return;
+      } catch {
+        setDocumentoVisualizando({
+          nome,
+          urlOriginal: raw,
+          blobUrl: '',
+          isPdf: false,
+          isImage: false,
+          isObjectUrl: false,
+          erro: 'Não foi possível decodificar este arquivo. Tente reanexar o PDF ou imagem.'
+        });
+        return;
+      }
+    }
+
+    // URL externa (https://... ou /...)
+    const isPdf = raw.toLowerCase().includes('.pdf') || nome.toLowerCase().endsWith('.pdf');
+    const isImage = /\.(png|jpe?g|gif|webp|bmp)(\?|$)/i.test(raw) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(nome);
+    setDocumentoVisualizando({
+      nome,
+      urlOriginal: raw,
+      blobUrl: raw,
+      isPdf,
+      isImage,
+      isObjectUrl: false
+    });
+  };
 
   // Feedback de sincronização com GestUp
   const [syncFeedback, setSyncFeedback] = useState<{ loading: boolean; msg: string | null; criadas?: number; existentes?: number }>({
@@ -338,21 +441,275 @@ export function DPSSTView() {
     });
   }, [alertasCalculados, empresaFiltro, filtroAlerta]);
 
+  // Auditoria automática de inconsistências & pendências por funcionário
+  const pendenciasPorFuncionario = useMemo(() => {
+    type PendenciaItem = {
+      id: string;
+      nivel: 'critica' | 'atencao';
+      categoria: 'ASO / SST' | 'Documentação' | 'Cadastro' | 'Contrato';
+      titulo: string;
+      detalhe: string;
+      acao: 'editar' | 'vencimentos';
+    };
+
+    const mapa: Record<string, PendenciaItem[]> = {};
+
+    for (const func of dpFuncionarios) {
+      const lista: PendenciaItem[] = [];
+      const vencsFunc = dpControleVencimentos.filter(v => v.funcionario_id === func.id);
+      const ativoOuAfastado = func.status !== 'Desligado';
+
+      // 1. ASOs & Vencimentos (SST)
+      if (ativoOuAfastado) {
+        const asosFunc = vencsFunc.filter(v => v.categoria.startsWith('ASO'));
+        if (asosFunc.length === 0) {
+          lista.push({
+            id: `${func.id}-sem-aso`,
+            nivel: 'critica',
+            categoria: 'ASO / SST',
+            titulo: 'Sem exame ASO lançado',
+            detalhe: 'Nenhum ASO Admissional ou Periódico registrado para este colaborador.',
+            acao: 'vencimentos'
+          });
+        }
+
+        for (const v of vencsFunc) {
+          if (v.data_vencimento_limite && v.data_vencimento_limite < hojeStr) {
+            lista.push({
+              id: `${func.id}-venc-${v.id}`,
+              nivel: 'critica',
+              categoria: 'ASO / SST',
+              titulo: `${v.titulo_item} vencido`,
+              detalhe: `Venceu em ${v.data_vencimento_limite.split('-').reverse().join('/')}.`,
+              acao: 'vencimentos'
+            });
+          }
+          if (!v.anexo_comprovante_url) {
+            lista.push({
+              id: `${func.id}-semanexo-${v.id}`,
+              nivel: 'atencao',
+              categoria: 'ASO / SST',
+              titulo: `Sem arquivo anexado: ${v.titulo_item}`,
+              detalhe: 'Registro criado sem o PDF ou foto do comprovante assinado.',
+              acao: 'vencimentos'
+            });
+          }
+        }
+      }
+
+      // 2. Documentação Obrigatória
+      if (ativoOuAfastado && !func.ficha_registro_pdf_url) {
+        lista.push({
+          id: `${func.id}-sem-ficha`,
+          nivel: 'critica',
+          categoria: 'Documentação',
+          titulo: 'Ficha de Registro pendente',
+          detalhe: 'Falta fazer upload da Ficha de Registro assinada (CLT Art. 41).',
+          acao: 'editar'
+        });
+      }
+      if (!func.drive_folder_funcionario_url) {
+        lista.push({
+          id: `${func.id}-sem-drive`,
+          nivel: 'atencao',
+          categoria: 'Documentação',
+          titulo: 'Pasta no Google Drive não vinculada',
+          detalhe: 'Vincule o link da pasta individual do colaborador no Google Drive.',
+          acao: 'editar'
+        });
+      }
+
+      // 3. Dados Cadastrais
+      const cpfDigitos = (func.cpf || '').replace(/\D/g, '');
+      if (cpfDigitos.length === 0) {
+        lista.push({
+          id: `${func.id}-sem-cpf`,
+          nivel: 'critica',
+          categoria: 'Cadastro',
+          titulo: 'CPF não informado',
+          detalhe: 'Campo obrigatório para folha, eSocial e Dossiê Trabalhista.',
+          acao: 'editar'
+        });
+      } else if (cpfDigitos.length !== 11) {
+        lista.push({
+          id: `${func.id}-cpf-inv`,
+          nivel: 'critica',
+          categoria: 'Cadastro',
+          titulo: 'CPF incompleto / inválido',
+          detalhe: `CPF atual possui ${cpfDigitos.length} dígito(s) — esperado 11 dígitos.`,
+          acao: 'editar'
+        });
+      }
+      if (!func.rg?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-rg`,
+          nivel: 'atencao',
+          categoria: 'Cadastro',
+          titulo: 'RG não informado',
+          detalhe: 'Preencha o número do RG na ficha cadastral.',
+          acao: 'editar'
+        });
+      }
+      if (!func.pis_nis?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-pis`,
+          nivel: 'atencao',
+          categoria: 'Cadastro',
+          titulo: 'PIS / NIS não informado',
+          detalhe: 'Necessário para FGTS, FGTS Digital e eSocial.',
+          acao: 'editar'
+        });
+      }
+      if (!func.ctps?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-ctps`,
+          nivel: 'atencao',
+          categoria: 'Cadastro',
+          titulo: 'CTPS / Série não informada',
+          detalhe: 'Informe o número/série da CTPS (ou CTPS Digital).',
+          acao: 'editar'
+        });
+      }
+      if (!func.data_nascimento) {
+        lista.push({
+          id: `${func.id}-sem-nasc`,
+          nivel: 'atencao',
+          categoria: 'Cadastro',
+          titulo: 'Data de Nascimento não informada',
+          detalhe: 'Preencha a data de nascimento do colaborador.',
+          acao: 'editar'
+        });
+      }
+      if (!func.telefone_whatsapp?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-tel`,
+          nivel: 'atencao',
+          categoria: 'Cadastro',
+          titulo: 'Telefone / WhatsApp não informado',
+          detalhe: 'Adicione um número de contato do colaborador.',
+          acao: 'editar'
+        });
+      }
+      if (!func.email?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-email`,
+          nivel: 'atencao',
+          categoria: 'Cadastro',
+          titulo: 'E-mail não informado',
+          detalhe: 'Informe o e-mail para envio de holerites e comunicados.',
+          acao: 'editar'
+        });
+      }
+
+      // 4. Dados Contratuais
+      if (!func.cargo?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-cargo`,
+          nivel: 'critica',
+          categoria: 'Contrato',
+          titulo: 'Cargo não informado',
+          detalhe: 'Defina a função oficial do colaborador.',
+          acao: 'editar'
+        });
+      }
+      if (!func.cbo?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-cbo`,
+          nivel: 'atencao',
+          categoria: 'Contrato',
+          titulo: 'CBO não informado',
+          detalhe: 'Informe o código CBO correspondente ao cargo.',
+          acao: 'editar'
+        });
+      }
+      if (!func.data_admissao) {
+        lista.push({
+          id: `${func.id}-sem-adm`,
+          nivel: 'critica',
+          categoria: 'Contrato',
+          titulo: 'Data de Admissão não informada',
+          detalhe: 'Obrigatória para cálculo de experiência, férias e 13º.',
+          acao: 'editar'
+        });
+      }
+      if (!(Number(func.salario_base) > 0)) {
+        lista.push({
+          id: `${func.id}-sem-sal`,
+          nivel: 'critica',
+          categoria: 'Contrato',
+          titulo: 'Salário Base zerado',
+          detalhe: 'Informe o salário contratual do colaborador.',
+          acao: 'editar'
+        });
+      }
+      if (!func.jornada_trabalho?.trim()) {
+        lista.push({
+          id: `${func.id}-sem-jornada`,
+          nivel: 'atencao',
+          categoria: 'Contrato',
+          titulo: 'Jornada de Trabalho não informada',
+          detalhe: 'Defina a escala/jornada (ex: 44h semanais / 6x1).',
+          acao: 'editar'
+        });
+      }
+      if (func.status === 'Desligado' && !func.data_desligamento) {
+        lista.push({
+          id: `${func.id}-sem-desl`,
+          nivel: 'critica',
+          categoria: 'Contrato',
+          titulo: 'Data de Desligamento ausente',
+          detalhe: 'Colaborador marcado como Desligado sem data de saída registrada.',
+          acao: 'editar'
+        });
+      }
+
+      // Ordena: críticas primeiro, depois atenção
+      lista.sort((a, b) => (a.nivel === 'critica' ? 0 : 1) - (b.nivel === 'critica' ? 0 : 1));
+      mapa[func.id] = lista;
+    }
+
+    return mapa;
+  }, [dpFuncionarios, dpControleVencimentos, hojeStr]);
+
+  const resumoInconsistencias = useMemo(() => {
+    const funcsComPendencia = dpFuncionarios.filter(
+      f =>
+        (empresaFiltro === 'todos' || f.empresa_id === empresaFiltro) &&
+        (pendenciasPorFuncionario[f.id]?.length || 0) > 0
+    );
+    const totalPendencias = funcsComPendencia.reduce(
+      (acc, f) => acc + (pendenciasPorFuncionario[f.id]?.length || 0),
+      0
+    );
+    const totalCriticas = funcsComPendencia.reduce(
+      (acc, f) => acc + (pendenciasPorFuncionario[f.id]?.filter(p => p.nivel === 'critica').length || 0),
+      0
+    );
+    return {
+      funcsComPendencia,
+      totalFuncs: funcsComPendencia.length,
+      totalPendencias,
+      totalCriticas
+    };
+  }, [dpFuncionarios, pendenciasPorFuncionario, empresaFiltro]);
+
   // Lista de funcionários filtrados
   const funcionariosFiltrados = useMemo(() => {
     return dpFuncionarios.filter(f => {
       if (empresaFiltro !== 'todos' && f.empresa_id !== empresaFiltro) return false;
       if (statusFuncFiltro !== 'todos' && f.status !== statusFuncFiltro) return false;
+      if (somenteInconsistencias && (pendenciasPorFuncionario[f.id]?.length || 0) === 0) return false;
       if (buscaFunc.trim()) {
         const q = buscaFunc.toLowerCase();
         const nomeOk = f.nome_completo.toLowerCase().includes(q);
         const cpfOk = f.cpf.replace(/\D/g, '').includes(q.replace(/\D/g, ''));
         const cargoOk = (f.cargo || '').toLowerCase().includes(q);
-        if (!nomeOk && !cpfOk && !cargoOk) return false;
+        const pendOk = (pendenciasPorFuncionario[f.id] || []).some(p => p.titulo.toLowerCase().includes(q));
+        if (!nomeOk && !cpfOk && !cargoOk && !pendOk) return false;
       }
       return true;
     });
-  }, [dpFuncionarios, empresaFiltro, statusFuncFiltro, buscaFunc]);
+  }, [dpFuncionarios, empresaFiltro, statusFuncFiltro, somenteInconsistencias, buscaFunc, pendenciasPorFuncionario]);
 
   // Handler de Sincronização com Tarefas do GestUp
   const handleSincronizarTarefas = () => {
@@ -371,12 +728,48 @@ export function DPSSTView() {
     }, 600);
   };
 
-  // Helper de Upload de Arquivos (converte para Data URL)
+  // Helper de Upload de Arquivos (comprime fotos gigantes de celular para não estourar limite de nuvem; preserva PDFs)
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, onLoaded: (nome: string, url: string, tipo: string, tamanho: string) => void) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     const tamanhoStr = `${(file.size / 1024).toFixed(1)} KB`;
+
+    // Se for imagem pesada (> 600 KB), redimensiona com qualidade alta (1600px, 0.82) para manter leitura nítida e caber na nuvem
+    if (file.type.startsWith('image/') && file.size > 600 * 1024) {
+      const readerImg = new FileReader();
+      readerImg.onload = () => {
+        if (typeof readerImg.result !== 'string') return;
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1600;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressed = canvas.toDataURL('image/jpeg', 0.82);
+            onLoaded(file.name, compressed, 'image/jpeg', `${Math.round((compressed.length * 3) / 4 / 1024)} KB`);
+            return;
+          }
+          onLoaded(file.name, readerImg.result as string, file.type, tamanhoStr);
+        };
+        img.onerror = () => {
+          onLoaded(file.name, readerImg.result as string, file.type, tamanhoStr);
+        };
+        img.src = readerImg.result;
+      };
+      readerImg.readAsDataURL(file);
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -772,7 +1165,7 @@ export function DPSSTView() {
       {subTab === 'cockpit' && (
         <div className="space-y-6">
           {/* CARDS DE TOPO COM CONTADORES CRÍTICOS */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
             {/* Card 1: PGR/PCMSO */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-subtle hover:shadow-card transition-all">
               <div className="flex items-center justify-between">
@@ -832,6 +1225,41 @@ export function DPSSTView() {
               <p className="text-2xl font-black text-slate-900 mt-2">{contadoresCockpit.dissidios}</p>
               <p className="text-[11px] text-slate-500 mt-1">Mês {mesAtual} (Data-Base)</p>
             </div>
+
+            {/* Card 6: Inconsistências em Funcionários */}
+            <button
+              type="button"
+              onClick={() => {
+                setSubTab('funcionarios');
+                setSomenteInconsistencias(true);
+              }}
+              className={`text-left p-5 rounded-2xl border shadow-subtle hover:shadow-card transition-all cursor-pointer ${
+                resumoInconsistencias.totalFuncs > 0
+                  ? 'bg-red-50/70 border-red-200 hover:border-red-300'
+                  : 'bg-emerald-50/60 border-emerald-200'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">Inconsistências</span>
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                  resumoInconsistencias.totalFuncs > 0
+                    ? 'bg-red-100 text-red-600'
+                    : 'bg-emerald-100 text-emerald-600'
+                }`}>
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+              </div>
+              <p className={`text-2xl font-black mt-2 ${
+                resumoInconsistencias.totalFuncs > 0 ? 'text-red-700' : 'text-emerald-700'
+              }`}>
+                {resumoInconsistencias.totalFuncs}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-1">
+                {resumoInconsistencias.totalFuncs > 0
+                  ? `${resumoInconsistencias.totalPendencias} pendência(s) • Ver lista`
+                  : 'Todos os cadastros em dia'}
+              </p>
+            </button>
           </div>
 
           {/* FILTROS E TABELA DE ALERTAS URGENTES */}
@@ -996,6 +1424,97 @@ export function DPSSTView() {
               )}
             </div>
           </div>
+
+          {/* PAINEL DE INCONSISTÊNCIAS & PENDÊNCIAS EM FUNCIONÁRIOS */}
+          {resumoInconsistencias.totalFuncs > 0 && (
+            <div className="bg-white rounded-3xl border border-red-200/80 shadow-subtle overflow-hidden">
+              <div className="p-5 border-b border-red-100 bg-red-50/40 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <AlertTriangle className="w-5 h-5 text-red-600" />
+                    <span>Inconsistências & Pendências nos Funcionários ({resumoInconsistencias.totalFuncs})</span>
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Detalhamento exato dos documentos, exames ASO e campos obrigatórios pendentes em cada colaborador.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubTab('funcionarios');
+                    setSomenteInconsistencias(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-xs shrink-0 transition-all"
+                >
+                  Filtrar no Quadro ({resumoInconsistencias.totalFuncs})
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {resumoInconsistencias.funcsComPendencia.map(func => {
+                  const pends = pendenciasPorFuncionario[func.id] || [];
+                  const cli = clientes.find(c => c.id === func.empresa_id);
+                  const qtdCriticas = pends.filter(p => p.nivel === 'critica').length;
+
+                  return (
+                    <div key={func.id} className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 hover:bg-slate-50/70 transition-all">
+                      <div className="space-y-2 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-slate-900">{func.nome_completo}</span>
+                          <span className="text-[11px] font-semibold text-slate-500">• {cli?.nome || 'Empresa'}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            qtdCriticas > 0
+                              ? 'bg-red-100 text-red-700 border border-red-200'
+                              : 'bg-amber-100 text-amber-800 border border-amber-200'
+                          }`}>
+                            {pends.length} {pends.length === 1 ? 'pendência' : 'pendências'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {pends.map(p => (
+                            <span
+                              key={p.id}
+                              title={p.detalhe}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                                p.nivel === 'critica'
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${p.nivel === 'critica' ? 'bg-red-500' : 'bg-amber-500'}`} />
+                              {p.titulo}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setFuncionarioEmEdicao(func)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-brand-blue border border-blue-200 font-bold text-xs transition-all"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Editar Cadastro</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const temPendenciaVenc = pends.some(p => p.acao === 'vencimentos');
+                            setFuncionarioSelecionado(func);
+                            setProntuarioSubAba(temPendenciaVenc ? 'vencimentos' : 'ficha');
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-brand-blue text-white font-bold text-xs transition-all"
+                        >
+                          Resolver no Prontuário
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1186,6 +1705,22 @@ export function DPSSTView() {
                 <option value="Aviso_Previo">Aviso Prévio</option>
                 <option value="Desligado">Desligado</option>
               </select>
+
+              {/* Filtro Rápido: Somente com Inconsistências */}
+              <button
+                type="button"
+                onClick={() => setSomenteInconsistencias(prev => !prev)}
+                className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl border text-xs font-bold transition-all shrink-0 cursor-pointer ${
+                  somenteInconsistencias
+                    ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                    : resumoInconsistencias.totalFuncs > 0
+                    ? 'bg-red-50 hover:bg-red-100 text-red-700 border-red-200'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Inconsistências ({resumoInconsistencias.totalFuncs})</span>
+              </button>
             </div>
 
             <button
@@ -1219,6 +1754,7 @@ export function DPSSTView() {
                       <th className="px-5 py-3.5">Cargo & CBO</th>
                       <th className="px-5 py-3.5">Admissão</th>
                       <th className="px-5 py-3.5">Experiência (45d / 90d)</th>
+                      <th className="px-5 py-3.5">Pendências / Conformidade</th>
                       <th className="px-5 py-3.5">Status</th>
                       <th className="px-5 py-3.5 text-right">Prontuário</th>
                     </tr>
@@ -1230,6 +1766,8 @@ export function DPSSTView() {
                       const dtExp2 = func.vencimento_exp_2 ? new Date(func.vencimento_exp_2 + 'T00:00:00') : null;
                       const diff1 = dtExp1 ? Math.ceil((dtExp1.getTime() - hoje.getTime()) / (1000 * 60 * 60 * 24)) : null;
                       const diff2 = dtExp2 ? Math.ceil((dtExp2.getTime() - hoje.getTime()) / (1000 * 60 * 60 * 24)) : null;
+                      const pendsFunc = pendenciasPorFuncionario[func.id] || [];
+                      const qtdCriticas = pendsFunc.filter(p => p.nivel === 'critica').length;
 
                       return (
                         <tr key={func.id} className="hover:bg-slate-50/80 transition-all">
@@ -1281,6 +1819,61 @@ export function DPSSTView() {
                                 }`}>
                                   {diff2 < 0 ? 'Concluído' : `em ${diff2}d`}
                                 </span>
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-5 py-4 max-w-[260px]">
+                            {pendsFunc.length === 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                100% Regular
+                              </span>
+                            ) : (
+                              <div className="space-y-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFuncionarioSelecionado(func);
+                                    setProntuarioSubAba('ficha');
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border cursor-pointer transition-all ${
+                                    qtdCriticas > 0
+                                      ? 'bg-red-100 hover:bg-red-200 text-red-700 border-red-200'
+                                      : 'bg-amber-100 hover:bg-amber-200 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  <AlertTriangle className="w-3 h-3" />
+                                  <span>
+                                    {pendsFunc.length} {pendsFunc.length === 1 ? 'pendência' : 'pendências'}
+                                  </span>
+                                </button>
+                                <div className="flex flex-wrap gap-1">
+                                  {pendsFunc.slice(0, 3).map(p => (
+                                    <span
+                                      key={p.id}
+                                      title={p.detalhe}
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                        p.nivel === 'critica'
+                                          ? 'bg-red-50 text-red-700 border-red-200/80'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200/80'
+                                      }`}
+                                    >
+                                      {p.titulo}
+                                    </span>
+                                  ))}
+                                  {pendsFunc.length > 3 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFuncionarioSelecionado(func);
+                                        setProntuarioSubAba('ficha');
+                                      }}
+                                      className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                                    >
+                                      +{pendsFunc.length - 3} ver todas
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             )}
                           </td>
@@ -1463,6 +2056,84 @@ export function DPSSTView() {
               {/* ABA 1: FICHA CADASTRAL & DRIVE */}
               {prontuarioSubAba === 'ficha' && (
                 <div className="space-y-6">
+                  {/* DIAGNÓSTICO DE INCONSISTÊNCIAS & PENDÊNCIAS DO COLABORADOR */}
+                  {(() => {
+                    const pendsAtivo = pendenciasPorFuncionario[funcionarioAtivo.id] || [];
+                    if (pendsAtivo.length === 0) {
+                      return (
+                        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5">
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                            <div>
+                              <p className="text-xs font-black text-emerald-900">Cadastro & Documentação 100% Regulares</p>
+                              <p className="text-[11px] text-emerald-700">
+                                Nenhuma inconsistência cadastral, documental ou exame ASO pendente para este colaborador.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const qtdCrit = pendsAtivo.filter(p => p.nivel === 'critica').length;
+                    return (
+                      <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${
+                        qtdCrit > 0
+                          ? 'bg-red-50/70 border-red-200'
+                          : 'bg-amber-50/70 border-amber-200'
+                      }`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <AlertTriangle className={`w-4 h-4 shrink-0 ${qtdCrit > 0 ? 'text-red-600' : 'text-amber-600'}`} />
+                            <h4 className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                              Pendências & Inconsistências Detectadas ({pendsAtivo.length})
+                            </h4>
+                          </div>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+                            qtdCrit > 0 ? 'bg-red-600 text-white' : 'bg-amber-500 text-white'
+                          }`}>
+                            {qtdCrit > 0 ? `${qtdCrit} crítica(s)` : 'Atenção cadastral'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {pendsAtivo.map(pend => (
+                            <div
+                              key={pend.id}
+                              className="p-3 rounded-xl bg-white border border-slate-200/80 flex items-center justify-between gap-2.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${
+                                    pend.nivel === 'critica' ? 'bg-red-500' : 'bg-amber-500'
+                                  }`} />
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    {pend.categoria}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-bold text-slate-900 mt-0.5">{pend.titulo}</p>
+                                <p className="text-[11px] text-slate-500 leading-snug">{pend.detalhe}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (pend.acao === 'vencimentos') {
+                                    setProntuarioSubAba('vencimentos');
+                                  } else {
+                                    setFuncionarioEmEdicao(funcionarioAtivo);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-brand-blue text-white font-bold text-[10px] shrink-0 transition-all"
+                              >
+                                Resolver
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Banner de Experiência */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200/80 space-y-1">
@@ -1651,15 +2322,19 @@ export function DPSSTView() {
                       </p>
                       <div className="flex items-center gap-3 flex-wrap">
                         {funcionarioAtivo.ficha_registro_pdf_url ? (
-                          <a
-                            href={funcionarioAtivo.ficha_registro_pdf_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              abrirDocumentoVisualizador(
+                                funcionarioAtivo.ficha_registro_pdf_url,
+                                funcionarioAtivo.ficha_registro_pdf_nome || `Ficha_Registro_${funcionarioAtivo.nome_completo}.pdf`
+                              )
+                            }
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-xs cursor-pointer transition-all"
                           >
                             <Eye className="w-4 h-4" />
                             <span>Ver Ficha Assinada</span>
-                          </a>
+                          </button>
                         ) : (
                           <span className="text-xs text-slate-400 italic">Pendente de upload</span>
                         )}
@@ -1809,15 +2484,20 @@ export function DPSSTView() {
                                     )}
 
                                     {/* Link de Abertura / Download */}
-                                    <div className="flex items-center justify-end gap-2 pt-1">
+                                    <div className="flex items-center justify-end gap-3 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => abrirDocumentoVisualizador(anx.url, anx.nome_arquivo)}
+                                        className="text-[11px] font-bold text-slate-700 hover:text-brand-blue flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Eye className="w-3 h-3" /> Visualizar
+                                      </button>
                                       <a
                                         href={anx.url}
-                                        target="_blank"
-                                        rel="noreferrer"
                                         download={anx.nome_arquivo}
                                         className="text-[11px] font-bold text-brand-blue hover:underline flex items-center gap-1"
                                       >
-                                        <Download className="w-3 h-3" /> Baixar Anexo
+                                        <Download className="w-3 h-3" /> Baixar
                                       </a>
                                     </div>
                                   </div>
@@ -1898,22 +2578,51 @@ export function DPSSTView() {
                             )}
 
                             {/* Comprovante / Upload */}
-                            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs flex-wrap">
                               {venc.anexo_comprovante_url ? (
-                                <a
-                                  href={venc.anexo_comprovante_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="font-bold text-brand-blue hover:underline flex items-center gap-1"
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    abrirDocumentoVisualizador(
+                                      venc.anexo_comprovante_url,
+                                      venc.anexo_comprovante_nome || `${venc.titulo_item}.pdf`
+                                    )
+                                  }
+                                  className="font-bold text-brand-blue hover:text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer transition-all"
                                 >
-                                  <Eye className="w-3.5 h-3.5" /> Ver Comprovante Assinado
-                                </a>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Ver Comprovante Assinado</span>
+                                </button>
                               ) : (
-                                <span className="text-slate-400 text-[11px] italic">Sem anexo</span>
+                                <span className="text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg text-[11px] font-semibold">
+                                  Pendente de anexo
+                                </span>
                               )}
 
                               <div className="flex items-center gap-2">
+                                <label
+                                  title="Anexar ou substituir o arquivo PDF/foto deste exame/EPI"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer transition-all"
+                                >
+                                  <Upload className="w-3 h-3" />
+                                  <span>{venc.anexo_comprovante_url ? 'Trocar' : 'Anexar'}</span>
+                                  <input
+                                    type="file"
+                                    className="hidden"
+                                    accept="application/pdf,image/*"
+                                    onChange={e => {
+                                      handleFileChange(e, (nome, url) => {
+                                        updateDPVencimento(venc.id, {
+                                          anexo_comprovante_url: url,
+                                          anexo_comprovante_nome: nome
+                                        });
+                                        mostrarToastDP(`Comprovante "${nome}" anexado em ${venc.titulo_item}!`);
+                                      });
+                                    }}
+                                  />
+                                </label>
                                 <button
+                                  type="button"
                                   onClick={() => deleteDPVencimento(venc.id)}
                                   className="text-slate-400 hover:text-red-600 transition-all p-1"
                                   title="Excluir Item"
@@ -2217,6 +2926,102 @@ export function DPSSTView() {
               >
                 <Download className="w-4 h-4" /> Baixar Imagem Original
               </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: VISUALIZADOR UNIVERSAL DE DOCUMENTOS (ASO PDF / FICHA / IMAGEM) */}
+      {/* ========================================================================= */}
+      {documentoVisualizando && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5"
+          onClick={fecharDocumentoVisualizador}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-4xl w-full overflow-hidden shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Topo do Visualizador */}
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-brand-blue/30 text-blue-300 flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs sm:text-sm font-bold truncate">{documentoVisualizando.nome}</h4>
+                  <p className="text-[10px] text-slate-400">
+                    {documentoVisualizando.isPdf
+                      ? 'Visualização segura de documento PDF'
+                      : documentoVisualizando.isImage
+                      ? 'Visualização segura de imagem em alta definição'
+                      : 'Documento anexado ao prontuário'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {documentoVisualizando.blobUrl && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => window.open(documentoVisualizando.blobUrl, '_blank', 'noopener,noreferrer')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-all cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Abrir em Nova Aba</span>
+                    </button>
+                    <a
+                      href={documentoVisualizando.blobUrl}
+                      download={documentoVisualizando.nome}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-all"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Baixar</span>
+                    </a>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={fecharDocumentoVisualizador}
+                  aria-label="Fechar visualizador de documento"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-sm font-bold transition-all"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Conteúdo do Documento */}
+            <div className="p-4 bg-slate-100 max-h-[80vh] overflow-auto flex items-center justify-center">
+              {documentoVisualizando.erro ? (
+                <div className="p-8 bg-white rounded-2xl border border-red-200 text-center max-w-md space-y-2">
+                  <AlertTriangle className="w-8 h-8 text-red-500 mx-auto" />
+                  <p className="text-sm font-bold text-slate-900">Erro ao abrir documento</p>
+                  <p className="text-xs text-slate-600">{documentoVisualizando.erro}</p>
+                </div>
+              ) : documentoVisualizando.isImage ? (
+                <img
+                  src={documentoVisualizando.blobUrl}
+                  alt={documentoVisualizando.nome}
+                  className="max-w-full max-h-[72vh] object-contain rounded-xl shadow-md bg-white"
+                />
+              ) : documentoVisualizando.isPdf ? (
+                <iframe
+                  src={documentoVisualizando.blobUrl}
+                  title={documentoVisualizando.nome}
+                  className="w-full h-[72vh] rounded-xl border border-slate-200 bg-white shadow-sm"
+                />
+              ) : (
+                <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center max-w-md space-y-3">
+                  <FileText className="w-10 h-10 text-brand-blue mx-auto" />
+                  <p className="text-sm font-bold text-slate-900">{documentoVisualizando.nome}</p>
+                  <p className="text-xs text-slate-500">
+                    Use os botões acima para abrir em nova aba ou baixar o arquivo original.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2835,6 +3640,7 @@ function NovoVencimentoModal({
   const [obs, setObs] = useState('');
   const [anexoUrl, setAnexoUrl] = useState('');
   const [anexoNome, setAnexoNome] = useState('');
+  const [lendoArquivo, setLendoArquivo] = useState(false);
 
   // Ao mudar categoria, pré-preenche título e datas padrão
   const handleCategoriaChange = (cat: DPCategoriaVencimento) => {
@@ -2980,18 +3786,69 @@ function NovoVencimentoModal({
               accept="application/pdf,image/*"
               onChange={e => {
                 const f = e.target.files?.[0];
-                if (f) {
-                  setAnexoNome(f.name);
-                  const reader = new FileReader();
-                  reader.onload = () => {
-                    if (typeof reader.result === 'string') setAnexoUrl(reader.result);
+                if (!f) return;
+                setLendoArquivo(true);
+                setAnexoNome(f.name);
+
+                if (f.type.startsWith('image/') && f.size > 600 * 1024) {
+                  const readerImg = new FileReader();
+                  readerImg.onload = () => {
+                    if (typeof readerImg.result !== 'string') {
+                      setLendoArquivo(false);
+                      return;
+                    }
+                    const img = new Image();
+                    img.onload = () => {
+                      const maxDim = 1600;
+                      let { width, height } = img;
+                      if (width > maxDim || height > maxDim) {
+                        const ratio = Math.min(maxDim / width, maxDim / height);
+                        width = Math.round(width * ratio);
+                        height = Math.round(height * ratio);
+                      }
+                      const canvas = document.createElement('canvas');
+                      canvas.width = width;
+                      canvas.height = height;
+                      const ctx = canvas.getContext('2d');
+                      if (ctx) {
+                        ctx.drawImage(img, 0, 0, width, height);
+                        setAnexoUrl(canvas.toDataURL('image/jpeg', 0.82));
+                      } else {
+                        setAnexoUrl(readerImg.result as string);
+                      }
+                      setLendoArquivo(false);
+                    };
+                    img.onerror = () => {
+                      setAnexoUrl(readerImg.result as string);
+                      setLendoArquivo(false);
+                    };
+                    img.src = readerImg.result;
                   };
-                  reader.readAsDataURL(f);
+                  readerImg.onerror = () => setLendoArquivo(false);
+                  readerImg.readAsDataURL(f);
+                  return;
                 }
+
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === 'string') setAnexoUrl(reader.result);
+                  setLendoArquivo(false);
+                };
+                reader.onerror = () => setLendoArquivo(false);
+                reader.readAsDataURL(f);
               }}
               className="w-full p-2 rounded-xl border border-slate-200 text-xs bg-slate-50"
             />
-            {anexoNome && <span className="text-[11px] text-emerald-600 block mt-1">✓ Anexo carregado: {anexoNome}</span>}
+            {lendoArquivo && (
+              <span className="text-[11px] text-brand-blue font-semibold block mt-1">
+                ⏳ Carregando e otimizando arquivo... aguarde 1 segundo.
+              </span>
+            )}
+            {!lendoArquivo && anexoUrl && anexoNome && (
+              <span className="text-[11px] text-emerald-600 font-semibold block mt-1">
+                ✓ Anexo pronto para salvar: {anexoNome}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t">
@@ -3004,9 +3861,10 @@ function NovoVencimentoModal({
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 rounded-xl bg-brand-blue hover:bg-blue-700 text-white font-bold shadow-md shadow-brand-blue/20"
+              disabled={lendoArquivo}
+              className="px-6 py-2.5 rounded-xl bg-brand-blue hover:bg-blue-700 text-white font-bold shadow-md shadow-brand-blue/20 disabled:opacity-50"
             >
-              Salvar Vencimento
+              {lendoArquivo ? 'Carregando arquivo...' : 'Salvar Vencimento'}
             </button>
           </div>
         </form>

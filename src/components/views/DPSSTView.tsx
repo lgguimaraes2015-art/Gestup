@@ -48,7 +48,9 @@ import {
   FileCheck,
   ChevronRight,
   Sparkles,
-  Info
+  Info,
+  History,
+  ArrowRight
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 
@@ -84,8 +86,22 @@ export function DPSSTView() {
 
   // Modais
   const [funcionarioSelecionado, setFuncionarioSelecionado] = useState<DPFuncionario | null>(null);
-  const [prontuarioSubAba, setProntuarioSubAba] = useState<'ficha' | 'diario' | 'vencimentos' | 'dossie'>('ficha');
+  const [funcionarioEmEdicao, setFuncionarioEmEdicao] = useState<DPFuncionario | null>(null);
+  const [prontuarioSubAba, setProntuarioSubAba] = useState<'ficha' | 'diario' | 'vencimentos' | 'historico' | 'dossie'>('ficha');
+  const [buscaHistorico, setBuscaHistorico] = useState<string>('');
+  const [toastDP, setToastDP] = useState<string | null>(null);
   const [novoFuncionarioModalOpen, setNovoFuncionarioModalOpen] = useState(false);
+
+  // Mantém o prontuário sempre sincronizado com a versão mais recente do funcionário (edições + nuvem)
+  const funcionarioAtivo = useMemo(() => {
+    if (!funcionarioSelecionado) return null;
+    return dpFuncionarios.find(f => f.id === funcionarioSelecionado.id) || funcionarioSelecionado;
+  }, [dpFuncionarios, funcionarioSelecionado]);
+
+  const mostrarToastDP = (msg: string) => {
+    setToastDP(msg);
+    setTimeout(() => setToastDP(null), 4000);
+  };
   const [novaOcorrenciaModalOpen, setNovaOcorrenciaModalOpen] = useState(false);
   const [novoVencimentoModalOpen, setNovoVencimentoModalOpen] = useState(false);
   const [configEmpresaModalOpen, setConfigEmpresaModalOpen] = useState(false);
@@ -532,6 +548,82 @@ export function DPSSTView() {
       });
     }
 
+    // 4. Histórico de Alterações Cadastrais e Contratuais (Auditoria)
+    const historicoAlteracoes = func.historico_alteracoes || [];
+    if (y > 240) {
+      doc.addPage();
+      y = 20;
+    }
+
+    y += 4;
+    doc.setFillColor(241, 245, 249);
+    doc.rect(margin, y, pageWidth - (margin * 2), 7, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('4. HISTÓRICO DE ALTERAÇÕES CADASTRAIS E CONTRATUAIS (AUDITORIA)', margin + 4, y + 5);
+    y += 11;
+
+    if (historicoAlteracoes.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Nenhuma alteração cadastral posterior ao registro inicial.', margin + 4, y);
+      y += 10;
+    } else {
+      historicoAlteracoes.forEach(reg => {
+        const alturaBloco = 10 + reg.alteracoes.length * 4.5 + (reg.motivo ? 4 : 0);
+        if (y + alturaBloco > 270) {
+          doc.addPage();
+          y = 20;
+        }
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.rect(margin, y, pageWidth - (margin * 2), alturaBloco, 'FD');
+
+        const dataFmt = (() => {
+          try {
+            return new Date(reg.data_hora).toLocaleString('pt-BR', {
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit'
+            });
+          } catch {
+            return reg.data_hora;
+          }
+        })();
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${dataFmt}  •  Alterado por: ${reg.alterado_por}`, margin + 3, y + 5);
+
+        let linhaY = y + 9;
+        if (reg.motivo) {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(7.2);
+          doc.setTextColor(71, 85, 105);
+          const mot = reg.motivo.length > 95 ? reg.motivo.slice(0, 95) + '...' : reg.motivo;
+          doc.text(`Motivo: ${mot}`, margin + 3, linhaY);
+          linhaY += 4;
+        }
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        doc.setTextColor(51, 65, 85);
+        reg.alteracoes.forEach(diff => {
+          const linha = `• ${diff.label}: "${diff.valor_anterior}" -> "${diff.valor_novo}"`;
+          doc.text(linha.length > 112 ? linha.slice(0, 112) + '...' : linha, margin + 4, linhaY);
+          linhaY += 4.5;
+        });
+
+        y += alturaBloco + 3;
+      });
+    }
+
     // Assinaturas e Blindagem Jurídica
     if (y > 235) {
       doc.addPage();
@@ -579,6 +671,14 @@ export function DPSSTView() {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
+      {/* Toast de Feedback DP & SST */}
+      {toastDP && (
+        <div className="fixed bottom-5 right-5 z-[60] bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700 flex items-center gap-2.5 text-xs font-semibold animate-in fade-in slide-in-from-bottom-3">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toastDP}</span>
+        </div>
+      )}
+
       {/* 1. TOPO & BANNER ESTRATÉGICO DO MÓDULO DP & SST */}
       <div className="bg-gradient-to-r from-slate-900 via-brand-blue to-slate-900 rounded-3xl p-6 text-white shadow-xl relative overflow-hidden">
         <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-radial from-white/10 to-transparent pointer-events-none" />
@@ -1198,15 +1298,27 @@ export function DPSSTView() {
                             </span>
                           </td>
                           <td className="px-5 py-4 text-right">
-                            <button
-                              onClick={() => {
-                                setFuncionarioSelecionado(func);
-                                setProntuarioSubAba('ficha');
-                              }}
-                              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-brand-blue text-white font-bold text-xs transition-all shadow-xs"
-                            >
-                              Abrir Prontuário 360º
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setFuncionarioEmEdicao(func)}
+                                title="Editar todos os dados cadastrais com histórico de alterações"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-brand-blue border border-blue-200 font-bold text-xs transition-all"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFuncionarioSelecionado(func);
+                                  setProntuarioSubAba('ficha');
+                                }}
+                                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-brand-blue text-white font-bold text-xs transition-all shadow-xs"
+                              >
+                                Abrir Prontuário 360º
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1220,41 +1332,52 @@ export function DPSSTView() {
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL PRONTUÁRIO 360º DO COLABORADOR (4 ABAS COMPLETAS) */}
+      {/* MODAL PRONTUÁRIO 360º DO COLABORADOR (5 ABAS COMPLETAS COM AUDITORIA) */}
       {/* ========================================================================= */}
-      {funcionarioSelecionado && (
+      {funcionarioAtivo && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-5xl my-auto overflow-hidden animate-in zoom-in-95 duration-200">
             {/* Topo do Modal */}
             <div className="p-6 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-brand-blue/30 border border-brand-blue/40 text-brand-blue flex items-center justify-center font-black text-base shrink-0">
-                  {funcionarioSelecionado.nome_completo.slice(0, 2).toUpperCase()}
+                  {funcionarioAtivo.nome_completo.slice(0, 2).toUpperCase()}
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-black text-white">{funcionarioSelecionado.nome_completo}</h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-black text-white">{funcionarioAtivo.nome_completo}</h3>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                      {funcionarioSelecionado.status}
+                      {funcionarioAtivo.status.replace(/_/g, ' ')}
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 mt-0.5">
-                    {funcionarioSelecionado.cargo} • Empresa: <strong>{clientes.find(c => c.id === funcionarioSelecionado.empresa_id)?.nome}</strong>
+                    {funcionarioAtivo.cargo} • Empresa: <strong>{clientes.find(c => c.id === funcionarioAtivo.empresa_id)?.nome}</strong>
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  onClick={() => exportarDossieTrabalhistaPDF(funcionarioSelecionado)}
+                  type="button"
+                  onClick={() => setFuncionarioEmEdicao(funcionarioAtivo)}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-brand-blue hover:bg-blue-600 text-white font-bold text-xs transition-all shadow-md"
+                >
+                  <Edit className="w-4 h-4" />
+                  <span>Editar Dados</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportarDossieTrabalhistaPDF(funcionarioAtivo)}
                   className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs transition-all shadow-md"
                 >
                   <Download className="w-4 h-4" />
                   <span>Dossiê PDF Completo</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setFuncionarioSelecionado(null)}
                   className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-sm font-bold transition-all"
+                  aria-label="Fechar prontuário"
                 >
                   ✕
                 </button>
@@ -1264,54 +1387,74 @@ export function DPSSTView() {
             {/* Abas Internas do Prontuário 360º */}
             <div className="flex items-center gap-1 px-6 pt-3 bg-slate-100 border-b border-slate-200 overflow-x-auto">
               <button
+                type="button"
                 onClick={() => setProntuarioSubAba('ficha')}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all ${
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all whitespace-nowrap ${
                   prontuarioSubAba === 'ficha'
                     ? 'bg-white text-brand-blue border-t-2 border-brand-blue shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <UserCheck className="w-4 h-4" />
-                <span>Aba 1: Ficha Cadastral & Google Drive</span>
+                <span>Ficha Cadastral & Drive</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setProntuarioSubAba('diario')}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all ${
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all whitespace-nowrap ${
                   prontuarioSubAba === 'diario'
                     ? 'bg-white text-brand-blue border-t-2 border-brand-blue shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Clock className="w-4 h-4" />
-                <span>Aba 2: Diário de Bordo (Ocorrências & Abonos)</span>
+                <span>Diário de Bordo</span>
                 <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-200 text-slate-700">
-                  {dpDiarioBordo.filter(o => o.funcionario_id === funcionarioSelecionado.id).length}
+                  {dpDiarioBordo.filter(o => o.funcionario_id === funcionarioAtivo.id).length}
                 </span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setProntuarioSubAba('vencimentos')}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all ${
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all whitespace-nowrap ${
                   prontuarioSubAba === 'vencimentos'
                     ? 'bg-white text-brand-blue border-t-2 border-brand-blue shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <ShieldCheck className="w-4 h-4" />
-                <span>Aba 3: Controle de ASOs, EPIs, Férias & 13º</span>
+                <span>ASOs, EPIs & Férias</span>
               </button>
 
               <button
+                type="button"
+                onClick={() => setProntuarioSubAba('historico')}
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all whitespace-nowrap ${
+                  prontuarioSubAba === 'historico'
+                    ? 'bg-white text-brand-blue border-t-2 border-brand-blue shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <History className="w-4 h-4" />
+                <span>Histórico de Alterações</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-blue-100 text-brand-blue font-extrabold">
+                  {(funcionarioAtivo.historico_alteracoes || []).length}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setProntuarioSubAba('dossie')}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all ${
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-t-2xl font-bold text-xs transition-all whitespace-nowrap ${
                   prontuarioSubAba === 'dossie'
                     ? 'bg-white text-brand-blue border-t-2 border-brand-blue shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <FileText className="w-4 h-4" />
-                <span>Aba 4: Exportação Jurídica (Dossiê PDF)</span>
+                <span>Dossiê PDF</span>
               </button>
             </div>
 
@@ -1328,7 +1471,7 @@ export function DPSSTView() {
                         <Clock className="w-4 h-4 text-amber-600" />
                       </div>
                       <p className="text-lg font-black text-amber-900">
-                        {funcionarioSelecionado.vencimento_exp_1 || 'Calculado na admissão'}
+                        {funcionarioAtivo.vencimento_exp_1 || 'Calculado na admissão'}
                       </p>
                       <p className="text-[11px] text-amber-700">
                         Data limite para avaliar se prorrogará para os 90 dias ou encerrará o contrato de experiência.
@@ -1341,7 +1484,7 @@ export function DPSSTView() {
                         <ShieldCheck className="w-4 h-4 text-brand-blue" />
                       </div>
                       <p className="text-lg font-black text-brand-blue">
-                        {funcionarioSelecionado.vencimento_exp_2 || 'Calculado na admissão'}
+                        {funcionarioAtivo.vencimento_exp_2 || 'Calculado na admissão'}
                       </p>
                       <p className="text-[11px] text-blue-700">
                         Após esta data, o contrato passa automaticamente a vigorar por prazo indeterminado (CLT).
@@ -1351,54 +1494,101 @@ export function DPSSTView() {
 
                   {/* Informações Pessoais & Contratuais */}
                   <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200/70 space-y-4">
-                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Dados Mestres do Contrato</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                        Dados Mestres do Contrato
+                      </h4>
+                      <div className="flex items-center gap-2">
+                        {(funcionarioAtivo.historico_alteracoes || []).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setProntuarioSubAba('historico')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-[11px] transition-all"
+                          >
+                            <History className="w-3.5 h-3.5 text-brand-blue" />
+                            <span>Ver Histórico ({(funcionarioAtivo.historico_alteracoes || []).length})</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setFuncionarioEmEdicao(funcionarioAtivo)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-blue hover:bg-blue-700 text-white font-bold text-[11px] shadow-xs transition-all"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Editar Dados Cadastrais</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
                       <div>
                         <span className="text-slate-500 block">CPF:</span>
-                        <span className="font-bold text-slate-900 font-mono">{funcionarioSelecionado.cpf || '-'}</span>
+                        <span className="font-bold text-slate-900 font-mono">{funcionarioAtivo.cpf || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">RG:</span>
-                        <span className="font-bold text-slate-900 font-mono">{funcionarioSelecionado.rg || '-'}</span>
+                        <span className="font-bold text-slate-900 font-mono">{funcionarioAtivo.rg || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">PIS / NIS:</span>
-                        <span className="font-bold text-slate-900 font-mono">{funcionarioSelecionado.pis_nis || '-'}</span>
+                        <span className="font-bold text-slate-900 font-mono">{funcionarioAtivo.pis_nis || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">CTPS / Série:</span>
-                        <span className="font-bold text-slate-900">{funcionarioSelecionado.ctps || '-'}</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.ctps || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Data de Nascimento:</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.data_nascimento || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">Data de Admissão:</span>
-                        <span className="font-bold text-slate-900">{funcionarioSelecionado.data_admissao}</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.data_admissao}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">Salário Base:</span>
                         <span className="font-bold text-emerald-600">
-                          R$ {(funcionarioSelecionado.salario_base || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          R$ {(funcionarioAtivo.salario_base || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">Tipo de Contrato:</span>
-                        <span className="font-bold text-slate-900">{funcionarioSelecionado.tipo_contrato}</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.tipo_contrato}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Cargo:</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.cargo || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">CBO:</span>
+                        <span className="font-bold text-slate-900 font-mono">{funcionarioAtivo.cbo || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">Departamento:</span>
-                        <span className="font-bold text-slate-900">{funcionarioSelecionado.departamento || '-'}</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.departamento || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Data de Desligamento:</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.data_desligamento || '-'}</span>
                       </div>
                       <div className="col-span-2">
                         <span className="text-slate-500 block">Jornada de Trabalho:</span>
-                        <span className="font-bold text-slate-900">{funcionarioSelecionado.jornada_trabalho || '44h semanais'}</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.jornada_trabalho || '44h semanais'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">Telefone / WhatsApp:</span>
-                        <span className="font-bold text-slate-900">{funcionarioSelecionado.telefone_whatsapp || '-'}</span>
+                        <span className="font-bold text-slate-900">{funcionarioAtivo.telefone_whatsapp || '-'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">E-mail:</span>
-                        <span className="font-bold text-slate-900 truncate block">{funcionarioSelecionado.email || '-'}</span>
+                        <span className="font-bold text-slate-900 truncate block">{funcionarioAtivo.email || '-'}</span>
                       </div>
+                      {funcionarioAtivo.observacoes && (
+                        <div className="col-span-2 sm:col-span-4 pt-2 border-t border-slate-200/70">
+                          <span className="text-slate-500 block mb-0.5">Observações Gerais:</span>
+                          <p className="text-slate-800 font-medium whitespace-pre-wrap">{funcionarioAtivo.observacoes}</p>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1415,7 +1605,7 @@ export function DPSSTView() {
                       </p>
                       <div className="space-y-2">
                         <a
-                          href={formatarLinkDriveSeguro(funcionarioSelecionado.drive_folder_funcionario_url, funcionarioSelecionado.nome_completo)}
+                          href={formatarLinkDriveSeguro(funcionarioAtivo.drive_folder_funcionario_url, funcionarioAtivo.nome_completo)}
                           target="_blank"
                           rel="noreferrer"
                           className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-brand-blue font-bold text-xs transition-all shadow-xs"
@@ -1427,16 +1617,22 @@ export function DPSSTView() {
 
                         <div className="flex items-center gap-1.5 pt-1">
                           <input
+                            key={funcionarioAtivo.drive_folder_funcionario_url || 'empty-drive'}
                             type="text"
                             placeholder="Vincular link próprio do Drive (ex: drive.google.com/drive/folders/...)"
-                            defaultValue={funcionarioSelecionado.drive_folder_funcionario_url || ''}
+                            defaultValue={funcionarioAtivo.drive_folder_funcionario_url || ''}
                             className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 text-[11px] outline-none bg-slate-50 focus:bg-white"
                             onBlur={e => {
-                              if (e.target.value.trim() && e.target.value.trim() !== funcionarioSelecionado.drive_folder_funcionario_url) {
-                                updateDPFuncionario(funcionarioSelecionado.id, {
-                                  drive_folder_funcionario_url: e.target.value.trim()
-                                });
-                                setFuncionarioSelecionado(prev => prev ? { ...prev, drive_folder_funcionario_url: e.target.value.trim() } : null);
+                              const val = e.target.value.trim();
+                              if (val !== (funcionarioAtivo.drive_folder_funcionario_url || '')) {
+                                const res = updateDPFuncionario(
+                                  funcionarioAtivo.id,
+                                  { drive_folder_funcionario_url: val || undefined },
+                                  { motivo: 'Atualização direta do link da pasta no Google Drive' }
+                                );
+                                if (res.totalCamposAlterados > 0) {
+                                  mostrarToastDP('Link do Google Drive atualizado e registrado no histórico.');
+                                }
                               }
                             }}
                           />
@@ -1453,10 +1649,10 @@ export function DPSSTView() {
                       <p className="text-xs text-slate-500">
                         Documento oficial assinado pelo empregado no momento da admissão (CLT Art. 41).
                       </p>
-                      <div className="flex items-center gap-3">
-                        {funcionarioSelecionado.ficha_registro_pdf_url ? (
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {funcionarioAtivo.ficha_registro_pdf_url ? (
                           <a
-                            href={funcionarioSelecionado.ficha_registro_pdf_url}
+                            href={funcionarioAtivo.ficha_registro_pdf_url}
                             target="_blank"
                             rel="noreferrer"
                             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs"
@@ -1476,10 +1672,17 @@ export function DPSSTView() {
                             accept="application/pdf,image/*"
                             onChange={e => {
                               handleFileChange(e, (nome, url) => {
-                                updateDPFuncionario(funcionarioSelecionado.id, {
-                                  ficha_registro_pdf_url: url
-                                });
-                                setFuncionarioSelecionado(prev => prev ? { ...prev, ficha_registro_pdf_url: url } : null);
+                                const res = updateDPFuncionario(
+                                  funcionarioAtivo.id,
+                                  {
+                                    ficha_registro_pdf_url: url,
+                                    ficha_registro_pdf_nome: nome
+                                  },
+                                  { motivo: `Upload da Ficha de Registro (${nome})` }
+                                );
+                                if (res.totalCamposAlterados > 0) {
+                                  mostrarToastDP('Ficha de Registro anexada e registrada no histórico.');
+                                }
                               });
                             }}
                           />
@@ -1513,7 +1716,7 @@ export function DPSSTView() {
                   {/* Linha do Tempo Cronológica */}
                   <div className="space-y-4">
                     {dpDiarioBordo
-                      .filter(o => o.funcionario_id === funcionarioSelecionado.id)
+                      .filter(o => o.funcionario_id === funcionarioAtivo.id)
                       .sort((a, b) => b.data_ocorrencia.localeCompare(a.data_ocorrencia))
                       .map(oc => (
                         <div key={oc.id} className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-subtle space-y-3">
@@ -1650,7 +1853,7 @@ export function DPSSTView() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {dpControleVencimentos
-                      .filter(v => v.funcionario_id === funcionarioSelecionado.id)
+                      .filter(v => v.funcionario_id === funcionarioAtivo.id)
                       .map(venc => {
                         const isVencido = venc.data_vencimento_limite < hojeStr;
 
@@ -1726,6 +1929,153 @@ export function DPSSTView() {
                 </div>
               )}
 
+              {/* ABA: HISTÓRICO DE ALTERAÇÕES CADASTRAIS (AUDITORIA) */}
+              {prontuarioSubAba === 'historico' && (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                        <History className="w-4 h-4 text-brand-blue" />
+                        <span>Histórico Auditável de Alterações Cadastrais</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Toda modificação de salário, cargo, jornada, status, documentos ou dados pessoais é gravada automaticamente com data, hora, autor e comparativo De → Para.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFuncionarioEmEdicao(funcionarioAtivo)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-blue hover:bg-blue-700 text-white font-bold text-xs shadow-xs shrink-0 transition-all"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      <span>Editar Dados Agora</span>
+                    </button>
+                  </div>
+
+                  {/* Busca no histórico */}
+                  {(funcionarioAtivo.historico_alteracoes || []).length > 0 && (
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={buscaHistorico}
+                        onChange={e => setBuscaHistorico(e.target.value)}
+                        placeholder="Filtrar histórico por campo (ex: Salário, Cargo, CPF), motivo ou responsável..."
+                        className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-white text-xs outline-none focus:ring-2 focus:ring-brand-blue/20 focus:border-brand-blue"
+                      />
+                    </div>
+                  )}
+
+                  {(() => {
+                    const listaHist = (funcionarioAtivo.historico_alteracoes || []).filter(reg => {
+                      const q = buscaHistorico.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        reg.alterado_por.toLowerCase().includes(q) ||
+                        (reg.motivo || '').toLowerCase().includes(q) ||
+                        reg.alteracoes.some(
+                          a =>
+                            a.label.toLowerCase().includes(q) ||
+                            a.valor_anterior.toLowerCase().includes(q) ||
+                            a.valor_novo.toLowerCase().includes(q)
+                        )
+                      );
+                    });
+
+                    if (listaHist.length === 0) {
+                      return (
+                        <div className="p-10 rounded-3xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-3">
+                          <div className="w-12 h-12 rounded-2xl bg-slate-200/70 text-slate-500 flex items-center justify-center mx-auto">
+                            <History className="w-6 h-6" />
+                          </div>
+                          <div>
+                            <p className="text-sm font-bold text-slate-700">
+                              {(funcionarioAtivo.historico_alteracoes || []).length === 0
+                                ? 'Nenhuma alteração registrada ainda'
+                                : 'Nenhum registro encontrado para este filtro'}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-1">
+                              Clique em <strong>Editar Dados Agora</strong> para atualizar qualquer campo — o histórico será gravado automaticamente.
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-3">
+                        {listaHist.map(reg => {
+                          const dataFmt = (() => {
+                            try {
+                              return new Date(reg.data_hora).toLocaleString('pt-BR', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              });
+                            } catch {
+                              return reg.data_hora;
+                            }
+                          })();
+
+                          return (
+                            <div
+                              key={reg.id}
+                              className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono text-[11px] font-bold">
+                                    <Clock className="w-3 h-3 text-emerald-400" />
+                                    {dataFmt}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-700">
+                                    Alterado por: <span className="text-brand-blue">{reg.alterado_por}</span>
+                                  </span>
+                                </div>
+                                <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-brand-blue border border-blue-200 text-[10px] font-bold">
+                                  {reg.alteracoes.length} {reg.alteracoes.length === 1 ? 'campo alterado' : 'campos alterados'}
+                                </span>
+                              </div>
+
+                              {reg.motivo && (
+                                <div className="px-3 py-2 rounded-xl bg-amber-50/70 border border-amber-200/70 text-xs text-amber-900">
+                                  <span className="font-bold">Motivo / Justificativa: </span>
+                                  <span>{reg.motivo}</span>
+                                </div>
+                              )}
+
+                              <div className="space-y-2">
+                                {reg.alteracoes.map((diff, idx) => (
+                                  <div
+                                    key={`${reg.id}-${diff.campo}-${idx}`}
+                                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-slate-50 border border-slate-200/60 text-xs"
+                                  >
+                                    <div className="sm:col-span-3 font-bold text-slate-700">
+                                      {diff.label}
+                                    </div>
+                                    <div className="sm:col-span-9 flex flex-wrap items-center gap-2">
+                                      <span className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200/80 line-through decoration-red-400/80 break-all">
+                                        {diff.valor_anterior}
+                                      </span>
+                                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold break-all">
+                                        {diff.valor_novo}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               {/* ABA 4: EXPORTAÇÃO JURÍDICA (DOSSIÊ PDF) */}
               {prontuarioSubAba === 'dossie' && (
                 <div className="p-8 rounded-3xl bg-slate-50 border border-slate-200 text-center space-y-4">
@@ -1735,13 +2085,13 @@ export function DPSSTView() {
                   <div className="max-w-md mx-auto space-y-1">
                     <h4 className="text-lg font-black text-slate-900">Exportar Dossiê Trabalhista Completo</h4>
                     <p className="text-xs text-slate-500">
-                      Gera um PDF oficial contendo histórico contratual, todos os ASOs com datas de renovação, comprovantes de EPIs e a cronologia integral do Diário de Bordo para blindagem em eventuais fiscalizações ou defesas trabalhistas.
+                      Gera um PDF oficial contendo ficha cadastral atualizada, histórico completo de alterações contratuais (auditoria), todos os ASOs, comprovantes de EPIs e a cronologia integral do Diário de Bordo.
                     </p>
                   </div>
 
                   <div className="pt-4 flex justify-center">
                     <button
-                      onClick={() => exportarDossieTrabalhistaPDF(funcionarioSelecionado)}
+                      onClick={() => exportarDossieTrabalhistaPDF(funcionarioAtivo)}
                       className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-slate-900 hover:bg-brand-blue text-white font-bold text-sm shadow-xl transition-all cursor-pointer"
                     >
                       <Download className="w-4 h-4 text-emerald-400" />
@@ -1753,6 +2103,31 @@ export function DPSSTView() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: EDITAR DADOS DO FUNCIONÁRIO (TODOS OS CAMPOS + HISTÓRICO AUDITÁVEL) */}
+      {/* ========================================================================= */}
+      {funcionarioEmEdicao && (
+        <EditarFuncionarioModal
+          funcionario={funcionarioEmEdicao}
+          clientes={clientes}
+          userRole={userRole}
+          onClose={() => setFuncionarioEmEdicao(null)}
+          onSalvar={(updates, meta) => {
+            const res = updateDPFuncionario(funcionarioEmEdicao.id, updates, meta);
+            setFuncionarioEmEdicao(null);
+            if (res.totalCamposAlterados > 0) {
+              mostrarToastDP(
+                `${res.totalCamposAlterados} ${
+                  res.totalCamposAlterados === 1 ? 'alteração salva' : 'alterações salvas'
+                } e registradas no histórico!`
+              );
+            } else {
+              mostrarToastDP('Nenhuma alteração detectada nos dados do colaborador.');
+            }
+          }}
+        />
       )}
 
       {/* ========================================================================= */}
@@ -1772,9 +2147,9 @@ export function DPSSTView() {
       {/* ========================================================================= */}
       {/* MODAL: NOVA OCORRÊNCIA NO DIÁRIO DE BORDO */}
       {/* ========================================================================= */}
-      {novaOcorrenciaModalOpen && funcionarioSelecionado && (
+      {novaOcorrenciaModalOpen && funcionarioAtivo && (
         <NovaOcorrenciaModal
-          funcionario={funcionarioSelecionado}
+          funcionario={funcionarioAtivo}
           onClose={() => setNovaOcorrenciaModalOpen(false)}
           onSalvar={novaOcorr => {
             addDPOcorrencia(novaOcorr);
@@ -1786,9 +2161,9 @@ export function DPSSTView() {
       {/* ========================================================================= */}
       {/* MODAL: NOVO VENCIMENTO (ASO / EPI / FÉRIAS) */}
       {/* ========================================================================= */}
-      {novoVencimentoModalOpen && funcionarioSelecionado && (
+      {novoVencimentoModalOpen && funcionarioAtivo && (
         <NovoVencimentoModal
-          funcionario={funcionarioSelecionado}
+          funcionario={funcionarioAtivo}
           onClose={() => setNovoVencimentoModalOpen(false)}
           onSalvar={novoVenc => {
             addDPVencimento(novoVenc);
@@ -2778,6 +3153,603 @@ function ConfigEmpresaModal({
               className="px-6 py-2.5 rounded-xl bg-brand-blue hover:bg-blue-700 text-white font-bold shadow-md shadow-brand-blue/20"
             >
               Salvar Parâmetros
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// =========================================================================
+// 5. MODAL EDITAR TODOS OS DADOS DO FUNCIONÁRIO (COM AUDITORIA DE HISTÓRICO)
+// =========================================================================
+function EditarFuncionarioModal({
+  funcionario,
+  clientes,
+  userRole,
+  onClose,
+  onSalvar
+}: {
+  funcionario: DPFuncionario;
+  clientes: { id: string; nome: string }[];
+  userRole: string;
+  onClose: () => void;
+  onSalvar: (
+    updates: Partial<DPFuncionario>,
+    meta: { alterado_por: string; motivo?: string }
+  ) => void;
+}) {
+  const [empresaId, setEmpresaId] = useState(funcionario.empresa_id || '');
+  const [nome, setNome] = useState(funcionario.nome_completo || '');
+  const [cpf, setCpf] = useState(funcionario.cpf || '');
+  const [rg, setRg] = useState(funcionario.rg || '');
+  const [pisNis, setPisNis] = useState(funcionario.pis_nis || '');
+  const [ctps, setCtps] = useState(funcionario.ctps || '');
+  const [dataNascimento, setDataNascimento] = useState(funcionario.data_nascimento || '');
+  const [telefone, setTelefone] = useState(funcionario.telefone_whatsapp || '');
+  const [email, setEmail] = useState(funcionario.email || '');
+  const [cargo, setCargo] = useState(funcionario.cargo || '');
+  const [cbo, setCbo] = useState(funcionario.cbo || '');
+  const [departamento, setDepartamento] = useState(funcionario.departamento || '');
+  const [salario, setSalario] = useState<string>(String(funcionario.salario_base ?? 0));
+  const [tipoContrato, setTipoContrato] = useState<DPTipoContrato>(funcionario.tipo_contrato || 'CLT');
+  const [jornada, setJornada] = useState(funcionario.jornada_trabalho || '');
+  const [dataAdmissao, setDataAdmissao] = useState(funcionario.data_admissao || '');
+  const [vencExp1, setVencExp1] = useState(funcionario.vencimento_exp_1 || '');
+  const [vencExp2, setVencExp2] = useState(funcionario.vencimento_exp_2 || '');
+  const [status, setStatus] = useState<DPStatusFuncionario>(funcionario.status || 'Ativo');
+  const [dataDesligamento, setDataDesligamento] = useState(funcionario.data_desligamento || '');
+  const [driveUrl, setDriveUrl] = useState(funcionario.drive_folder_funcionario_url || '');
+  const [fichaPdfUrl, setFichaPdfUrl] = useState(funcionario.ficha_registro_pdf_url || '');
+  const [fichaPdfNome, setFichaPdfNome] = useState(funcionario.ficha_registro_pdf_nome || '');
+  const [observacoes, setObservacoes] = useState(funcionario.observacoes || '');
+
+  const autorInicial =
+    userRole === 'operacional_dp'
+      ? 'Auxiliar de DP'
+      : userRole === 'fiscal_contabil'
+      ? 'Fiscal / Contábil'
+      : 'Sócio / Admin (fin.up)';
+  const [alteradoPor, setAlteradoPor] = useState(autorInicial);
+  const [motivo, setMotivo] = useState('');
+
+  const recalcularExperiencia = () => {
+    if (!dataAdmissao) return;
+    const dt = new Date(dataAdmissao + 'T00:00:00');
+    if (!isNaN(dt.getTime())) {
+      const d1 = new Date(dt.getTime() + 44 * 24 * 60 * 60 * 1000);
+      const d2 = new Date(dt.getTime() + 89 * 24 * 60 * 60 * 1000);
+      setVencExp1(d1.toISOString().split('T')[0]);
+      setVencExp2(d2.toISOString().split('T')[0]);
+    }
+  };
+
+  const handleUploadFicha = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      if (typeof ev.target?.result === 'string') {
+        setFichaPdfUrl(ev.target.result);
+        setFichaPdfNome(file.name);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const salarioNumerico = parseFloat(String(salario).replace(',', '.')) || 0;
+
+  // Calcula ao vivo quantos campos foram realmente modificados
+  const totalAlterados = useMemo(() => {
+    let count = 0;
+    const eq = (a?: string, b?: string) => String(a ?? '').trim() === String(b ?? '').trim();
+    if (!eq(empresaId, funcionario.empresa_id)) count++;
+    if (!eq(nome, funcionario.nome_completo)) count++;
+    if (!eq(cpf, funcionario.cpf)) count++;
+    if (!eq(rg, funcionario.rg)) count++;
+    if (!eq(pisNis, funcionario.pis_nis)) count++;
+    if (!eq(ctps, funcionario.ctps)) count++;
+    if (!eq(dataNascimento, funcionario.data_nascimento)) count++;
+    if (!eq(telefone, funcionario.telefone_whatsapp)) count++;
+    if (!eq(email, funcionario.email)) count++;
+    if (!eq(cargo, funcionario.cargo)) count++;
+    if (!eq(cbo, funcionario.cbo)) count++;
+    if (!eq(departamento, funcionario.departamento)) count++;
+    if (salarioNumerico !== (Number(funcionario.salario_base) || 0)) count++;
+    if (tipoContrato !== funcionario.tipo_contrato) count++;
+    if (!eq(jornada, funcionario.jornada_trabalho)) count++;
+    if (!eq(dataAdmissao, funcionario.data_admissao)) count++;
+    if (!eq(vencExp1, funcionario.vencimento_exp_1)) count++;
+    if (!eq(vencExp2, funcionario.vencimento_exp_2)) count++;
+    if (status !== funcionario.status) count++;
+    if (!eq(dataDesligamento, funcionario.data_desligamento)) count++;
+    if (!eq(driveUrl, funcionario.drive_folder_funcionario_url)) count++;
+    if (!eq(fichaPdfUrl, funcionario.ficha_registro_pdf_url)) count++;
+    if (!eq(observacoes, funcionario.observacoes)) count++;
+    return count;
+  }, [
+    empresaId, nome, cpf, rg, pisNis, ctps, dataNascimento, telefone, email,
+    cargo, cbo, departamento, salarioNumerico, tipoContrato, jornada,
+    dataAdmissao, vencExp1, vencExp2, status, dataDesligamento,
+    driveUrl, fichaPdfUrl, observacoes, funcionario
+  ]);
+
+  const motivosRapidos = [
+    'Reajuste Salarial / Dissídio',
+    'Promoção / Mudança de Cargo',
+    'Alteração de Jornada / Escala',
+    'Correção de Documentos / Dados',
+    'Atualização de Status / Férias / Desligamento'
+  ];
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nome.trim() || !empresaId) return;
+
+    onSalvar(
+      {
+        empresa_id: empresaId,
+        nome_completo: nome.trim(),
+        cpf: cpf.trim(),
+        rg: rg.trim() || undefined,
+        pis_nis: pisNis.trim() || undefined,
+        ctps: ctps.trim() || undefined,
+        data_nascimento: dataNascimento || undefined,
+        telefone_whatsapp: telefone.trim() || undefined,
+        email: email.trim() || undefined,
+        cargo: cargo.trim(),
+        cbo: cbo.trim() || undefined,
+        departamento: departamento.trim() || undefined,
+        salario_base: salarioNumerico,
+        tipo_contrato: tipoContrato,
+        jornada_trabalho: jornada.trim(),
+        data_admissao: dataAdmissao,
+        vencimento_exp_1: vencExp1 || undefined,
+        vencimento_exp_2: vencExp2 || undefined,
+        status,
+        data_desligamento: dataDesligamento || undefined,
+        drive_folder_funcionario_url: driveUrl.trim() || undefined,
+        ficha_registro_pdf_url: fichaPdfUrl || undefined,
+        ficha_registro_pdf_nome: fichaPdfUrl ? (fichaPdfNome || undefined) : undefined,
+        observacoes: observacoes.trim() || undefined
+      },
+      {
+        alterado_por: alteradoPor.trim() || autorInicial,
+        motivo: motivo.trim() || undefined
+      }
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[55] bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white rounded-3xl max-w-3xl w-full shadow-2xl border border-slate-200 my-auto overflow-hidden animate-in zoom-in-95 duration-200"
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Cabeçalho */}
+        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-brand-blue/25 border border-brand-blue/40 text-blue-300 flex items-center justify-center shrink-0">
+              <Edit className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-black truncate">
+                Editar Dados do Colaborador
+              </h3>
+              <p className="text-[11px] text-slate-400 truncate">
+                {funcionario.nome_completo} • Todas as alterações geram histórico automático (De → Para)
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                totalAlterados > 0
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                  : 'bg-white/10 text-slate-300 border-white/15'
+              }`}
+            >
+              {totalAlterados} {totalAlterados === 1 ? 'campo alterado' : 'campos alterados'}
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar edição do colaborador"
+              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-sm font-bold transition-all"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {/* Formulário completo com scroll interno */}
+        <form onSubmit={handleSubmit} className="max-h-[78vh] overflow-y-auto p-6 space-y-6 text-xs">
+          {/* Seção 1: Identificação & Documentos */}
+          <div className="space-y-3">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+              1. Identificação & Documentos Pessoais
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Empresa Empregadora *</label>
+                <select
+                  value={empresaId}
+                  onChange={e => setEmpresaId(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none focus:border-brand-blue"
+                  required
+                >
+                  {clientes.map(c => (
+                    <option key={c.id} value={c.id}>{c.nome}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Nome Completo *</label>
+                <input
+                  type="text"
+                  value={nome}
+                  onChange={e => setNome(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none focus:border-brand-blue"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">CPF</label>
+                <input
+                  type="text"
+                  value={cpf}
+                  onChange={e => setCpf(e.target.value)}
+                  placeholder="000.000.000-00"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">RG</label>
+                <input
+                  type="text"
+                  value={rg}
+                  onChange={e => setRg(e.target.value)}
+                  placeholder="00.000.000-0"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">PIS / NIS</label>
+                <input
+                  type="text"
+                  value={pisNis}
+                  onChange={e => setPisNis(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">CTPS / Série</label>
+                <input
+                  type="text"
+                  value={ctps}
+                  onChange={e => setCtps(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+                />
+              </div>
+              <div className="col-span-2 sm:col-span-1">
+                <label className="font-bold text-slate-700 block mb-1">Data Nascimento</label>
+                <input
+                  type="date"
+                  value={dataNascimento}
+                  onChange={e => setDataNascimento(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Seção 2: Contato */}
+          <div className="space-y-3">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+              2. Contato do Colaborador
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Telefone / WhatsApp</label>
+                <input
+                  type="text"
+                  value={telefone}
+                  onChange={e => setTelefone(e.target.value)}
+                  placeholder="(19) 99999-9999"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">E-mail</label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                  placeholder="colaborador@email.com"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Seção 3: Contrato, Cargo, Salário & Datas */}
+          <div className="space-y-3">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+              3. Dados Contratuais, Remuneração & Prazos
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Cargo *</label>
+                <input
+                  type="text"
+                  value={cargo}
+                  onChange={e => setCargo(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+                  required
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">CBO</label>
+                <input
+                  type="text"
+                  value={cbo}
+                  onChange={e => setCbo(e.target.value)}
+                  placeholder="Ex: 5134-05"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Departamento</label>
+                <input
+                  type="text"
+                  value={departamento}
+                  onChange={e => setDepartamento(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Salário Base (R$)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={salario}
+                  onChange={e => setSalario(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono font-bold text-emerald-700"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Tipo de Contrato</label>
+                <select
+                  value={tipoContrato}
+                  onChange={e => setTipoContrato(e.target.value as DPTipoContrato)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+                >
+                  <option value="CLT">CLT</option>
+                  <option value="Experiencia">Experiência</option>
+                  <option value="Estagio">Estágio</option>
+                  <option value="Intermitente">Intermitente</option>
+                  <option value="Pro-Labore">Pró-Labore</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Status do Contrato</label>
+                <select
+                  value={status}
+                  onChange={e => setStatus(e.target.value as DPStatusFuncionario)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-semibold"
+                >
+                  <option value="Ativo">Ativo</option>
+                  <option value="Ferias">Férias</option>
+                  <option value="Afastado_INSS">Afastado INSS</option>
+                  <option value="Licenca_Maternidade">Licença Maternidade</option>
+                  <option value="Aviso_Previo">Aviso Prévio</option>
+                  <option value="Desligado">Desligado</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Jornada de Trabalho</label>
+              <input
+                type="text"
+                value={jornada}
+                onChange={e => setJornada(e.target.value)}
+                placeholder="Ex: 44h semanais / Escala 6x1 / 12x36"
+                className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Data de Admissão *</label>
+                <input
+                  type="date"
+                  value={dataAdmissao}
+                  onChange={e => setDataAdmissao(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                  required
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Venc. 1ª Exp. (45d)</label>
+                <input
+                  type="date"
+                  value={vencExp1}
+                  onChange={e => setVencExp1(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Venc. 2ª Exp. (90d)</label>
+                <input
+                  type="date"
+                  value={vencExp2}
+                  onChange={e => setVencExp2(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Data Desligamento</label>
+                <input
+                  type="date"
+                  value={dataDesligamento}
+                  onChange={e => setDataDesligamento(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={recalcularExperiencia}
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-brand-blue hover:underline"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Recalcular 45d e 90d pela Data de Admissão</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Seção 4: Documentos Digitais & Observações */}
+          <div className="space-y-3">
+            <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+              4. Pasta no Google Drive, Ficha de Registro & Observações
+            </h4>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Link da Pasta do Colaborador no Google Drive</label>
+              <input
+                type="text"
+                value={driveUrl}
+                onChange={e => setDriveUrl(e.target.value)}
+                placeholder="https://drive.google.com/drive/folders/..."
+                className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"
+              />
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-slate-800">Ficha de Registro Assinada (PDF / Imagem)</p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {fichaPdfUrl ? (fichaPdfNome || 'Arquivo anexado ao prontuário') : 'Nenhum arquivo anexado'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-brand-blue" />
+                  <span>{fichaPdfUrl ? 'Substituir Arquivo' : 'Anexar Ficha'}</span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept="application/pdf,image/*"
+                    onChange={handleUploadFicha}
+                  />
+                </label>
+                {fichaPdfUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFichaPdfUrl('');
+                      setFichaPdfNome('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remover</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Observações Gerais</label>
+              <textarea
+                rows={2}
+                value={observacoes}
+                onChange={e => setObservacoes(e.target.value)}
+                placeholder="Anotações importantes sobre benefícios, vale-transporte, insalubridade, acordos individuais..."
+                className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none resize-y"
+              />
+            </div>
+          </div>
+
+          {/* Seção 5: Registro de Auditoria (Histórico de Alterações) */}
+          <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-3">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-brand-blue shrink-0" />
+              <h4 className="text-xs font-black text-slate-900">
+                Registro de Auditoria (Histórico de Alterações)
+              </h4>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Responsável pela Alteração</label>
+                <input
+                  type="text"
+                  value={alteradoPor}
+                  onChange={e => setAlteradoPor(e.target.value)}
+                  placeholder="Ex: Ygor, Guilherme, Auxiliar DP"
+                  className="w-full p-2.5 rounded-xl border border-blue-200 bg-white outline-none focus:border-brand-blue"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Motivo / Justificativa (opcional)</label>
+                <input
+                  type="text"
+                  value={motivo}
+                  onChange={e => setMotivo(e.target.value)}
+                  placeholder="Ex: Reajuste salarial dissídio, correção de CPF..."
+                  className="w-full p-2.5 rounded-xl border border-blue-200 bg-white outline-none focus:border-brand-blue"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {motivosRapidos.map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setMotivo(m)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                    motivo === m
+                      ? 'bg-brand-blue text-white border-brand-blue'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-brand-blue hover:text-brand-blue'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Rodapé de Ações */}
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-600 hover:bg-slate-50 transition-all"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={totalAlterados === 0}
+              className="px-6 py-2.5 rounded-xl bg-brand-blue hover:bg-blue-700 text-white font-bold shadow-md shadow-brand-blue/20 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+            >
+              {totalAlterados > 0
+                ? `Salvar ${totalAlterados} ${totalAlterados === 1 ? 'Alteração' : 'Alterações'} no Histórico`
+                : 'Nenhuma Alteração'}
             </button>
           </div>
         </form>

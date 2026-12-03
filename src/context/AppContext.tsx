@@ -44,6 +44,8 @@ import {
   UserRole,
   DPEmpresaConfig,
   DPFuncionario,
+  DPAlteracaoCampo,
+  DPHistoricoAlteracaoFuncionario,
   DPControleVencimento,
   DPDiarioBordo,
   DPAnexoOcorrencia
@@ -333,7 +335,11 @@ interface AppContextType {
 
   salvarDPEmpresaConfig: (config: DPEmpresaConfig) => void;
   addDPFuncionario: (func: Omit<DPFuncionario, 'id'>) => void;
-  updateDPFuncionario: (id: string, updates: Partial<DPFuncionario>) => void;
+  updateDPFuncionario: (
+    id: string,
+    updates: Partial<DPFuncionario>,
+    meta?: { alterado_por?: string; motivo?: string }
+  ) => { totalCamposAlterados: number; registro?: DPHistoricoAlteracaoFuncionario };
   deleteDPFuncionario: (id: string) => void;
 
   addDPVencimento: (venc: Omit<DPControleVencimento, 'id'>) => void;
@@ -4703,17 +4709,168 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addDPFuncionario = (funcData: Omit<DPFuncionario, 'id'>) => {
+    const agoraIso = new Date().toISOString();
+    const autorPadrao =
+      userRole === 'operacional_dp'
+        ? 'Auxiliar de DP'
+        : userRole === 'fiscal_contabil'
+        ? 'Fiscal / Contábil'
+        : 'Sócio / Admin (fin.up)';
+    const empresaNome = clientes.find(c => c.id === funcData.empresa_id)?.nome || funcData.empresa_id;
+
     const novo: DPFuncionario = {
       ...funcData,
-      id: `func-${Date.now()}`
+      id: `func-${Date.now()}`,
+      created_at: funcData.created_at || agoraIso,
+      historico_alteracoes: funcData.historico_alteracoes || [
+        {
+          id: `hist-init-${Date.now()}`,
+          data_hora: agoraIso,
+          alterado_por: autorPadrao,
+          motivo: 'Cadastro inicial do colaborador no Prontuário 360º',
+          alteracoes: [
+            {
+              campo: 'cadastro_inicial',
+              label: 'Cadastro Inicial',
+              valor_anterior: 'Não cadastrado',
+              valor_novo: `${funcData.nome_completo} • ${funcData.cargo || 'Sem cargo'} • ${empresaNome}`
+            }
+          ]
+        }
+      ]
     };
     const atualizado = [novo, ...dpFuncionarios];
     saveDPFuncionarios(atualizado);
   };
 
-  const updateDPFuncionario = (id: string, updates: Partial<DPFuncionario>) => {
-    const atualizado = dpFuncionarios.map(f => (f.id === id ? { ...f, ...updates } : f));
+  const updateDPFuncionario = (
+    id: string,
+    updates: Partial<DPFuncionario>,
+    meta?: { alterado_por?: string; motivo?: string }
+  ): { totalCamposAlterados: number; registro?: DPHistoricoAlteracaoFuncionario } => {
+    const anterior = dpFuncionarios.find(f => f.id === id);
+    if (!anterior) return { totalCamposAlterados: 0 };
+
+    const formatarDataBR = (iso?: string) => {
+      if (!iso) return 'Não informado';
+      const parts = String(iso).split('-');
+      if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+      return String(iso);
+    };
+
+    const formatarMoedaBR = (v?: number) =>
+      `R$ ${(Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    const formatarTexto = (v?: string) => {
+      const limpo = (v ?? '').toString().trim();
+      return limpo.length > 0 ? limpo : 'Não informado';
+    };
+
+    const camposAuditados: Array<{
+      campo: keyof DPFuncionario;
+      label: string;
+      formatar?: (val: unknown, obj: DPFuncionario) => string;
+    }> = [
+      {
+        campo: 'empresa_id',
+        label: 'Empresa Empregadora',
+        formatar: val => clientes.find(c => c.id === String(val || ''))?.nome || formatarTexto(String(val || ''))
+      },
+      { campo: 'nome_completo', label: 'Nome Completo' },
+      { campo: 'cpf', label: 'CPF' },
+      { campo: 'rg', label: 'RG' },
+      { campo: 'pis_nis', label: 'PIS / NIS' },
+      { campo: 'ctps', label: 'CTPS / Série' },
+      { campo: 'data_nascimento', label: 'Data de Nascimento', formatar: val => formatarDataBR(val as string) },
+      { campo: 'telefone_whatsapp', label: 'Telefone / WhatsApp' },
+      { campo: 'email', label: 'E-mail' },
+      { campo: 'cargo', label: 'Cargo' },
+      { campo: 'cbo', label: 'CBO' },
+      { campo: 'departamento', label: 'Departamento' },
+      { campo: 'salario_base', label: 'Salário Base', formatar: val => formatarMoedaBR(val as number) },
+      { campo: 'tipo_contrato', label: 'Tipo de Contrato' },
+      { campo: 'jornada_trabalho', label: 'Jornada de Trabalho' },
+      { campo: 'data_admissao', label: 'Data de Admissão', formatar: val => formatarDataBR(val as string) },
+      { campo: 'vencimento_exp_1', label: '1º Período Experiência (45d)', formatar: val => formatarDataBR(val as string) },
+      { campo: 'vencimento_exp_2', label: '2º Período Experiência (90d)', formatar: val => formatarDataBR(val as string) },
+      {
+        campo: 'status',
+        label: 'Status do Contrato',
+        formatar: val => formatarTexto(String(val || '').replace(/_/g, ' '))
+      },
+      { campo: 'data_desligamento', label: 'Data de Desligamento', formatar: val => formatarDataBR(val as string) },
+      { campo: 'drive_folder_funcionario_url', label: 'Link da Pasta no Google Drive' },
+      {
+        campo: 'ficha_registro_pdf_url',
+        label: 'Ficha de Registro Assinada (PDF)',
+        formatar: (val, obj) =>
+          val
+            ? obj.ficha_registro_pdf_nome
+              ? `Anexada (${obj.ficha_registro_pdf_nome})`
+              : 'Arquivo anexado'
+            : 'Sem arquivo'
+      },
+      { campo: 'observacoes', label: 'Observações Gerais' }
+    ];
+
+    const candidato: DPFuncionario = { ...anterior, ...updates };
+    const diffs: DPAlteracaoCampo[] = [];
+
+    for (const def of camposAuditados) {
+      if (!(def.campo in updates)) continue;
+      const valAnt = anterior[def.campo];
+      const valNovo = candidato[def.campo];
+
+      // Normaliza comparação (strings vazias / undefined equivalem; números comparam numericamente)
+      const iguais =
+        def.campo === 'salario_base'
+          ? (Number(valAnt) || 0) === (Number(valNovo) || 0)
+          : String(valAnt ?? '').trim() === String(valNovo ?? '').trim();
+
+      if (!iguais) {
+        const fmtAnt = def.formatar ? def.formatar(valAnt, anterior) : formatarTexto(valAnt as string);
+        const fmtNovo = def.formatar ? def.formatar(valNovo, candidato) : formatarTexto(valNovo as string);
+        diffs.push({
+          campo: String(def.campo),
+          label: def.label,
+          valor_anterior: fmtAnt,
+          valor_novo: fmtNovo
+        });
+      }
+    }
+
+    if (diffs.length === 0) {
+      return { totalCamposAlterados: 0 };
+    }
+
+    const autorPadrao =
+      userRole === 'operacional_dp'
+        ? 'Auxiliar de DP'
+        : userRole === 'fiscal_contabil'
+        ? 'Fiscal / Contábil'
+        : 'Sócio / Admin (fin.up)';
+
+    const novoRegistro: DPHistoricoAlteracaoFuncionario = {
+      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      data_hora: new Date().toISOString(),
+      alterado_por: (meta?.alterado_por || '').trim() || autorPadrao,
+      motivo: (meta?.motivo || '').trim() || undefined,
+      alteracoes: diffs
+    };
+
+    const historicoAtualizado = [novoRegistro, ...(anterior.historico_alteracoes || [])];
+
+    const atualizado = dpFuncionarios.map(f =>
+      f.id === id
+        ? {
+            ...candidato,
+            historico_alteracoes: historicoAtualizado
+          }
+        : f
+    );
+
     saveDPFuncionarios(atualizado);
+    return { totalCamposAlterados: diffs.length, registro: novoRegistro };
   };
 
   const deleteDPFuncionario = (id: string) => {

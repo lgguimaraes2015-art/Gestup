@@ -758,6 +758,21 @@ export type DPStatusFuncionario =
   | 'Aviso_Previo'
   | 'Desligado';
 
+export interface DPAlteracaoCampo {
+  campo: string;
+  label: string;
+  valor_anterior: string;
+  valor_novo: string;
+}
+
+export interface DPHistoricoAlteracaoFuncionario {
+  id: string;
+  data_hora: string; // ISO string
+  alterado_por: string;
+  motivo?: string;
+  alteracoes: DPAlteracaoCampo[];
+}
+
 export interface DPFuncionario {
   id: string;
   empresa_id: string; // FK do Cliente
@@ -783,6 +798,8 @@ export interface DPFuncionario {
   drive_folder_funcionario_url?: string;
   ficha_registro_pdf_url?: string;
   ficha_registro_pdf_nome?: string;
+  observacoes?: string;
+  historico_alteracoes?: DPHistoricoAlteracaoFuncionario[];
   created_at?: string;
 }
 

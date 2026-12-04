@@ -106,6 +106,8 @@ export function Header({ onNovaTarefaClick, onNovoLeadClick }: HeaderProps) {
         return { title: 'Central de Gestão de DP, SST & Prontuário Trabalhista', desc: 'Cockpit operacional de alertas, controle de PGR/PCMSO, Diário de Bordo e Dossiê Trabalhista' };
       case 'fechamento-ponto':
         return { title: 'Fechamento de Ponto (Pontomais • CLT • Horistas)', desc: 'Motor 100% determinístico em minutos inteiros, auditoria de divergências, controle de VR e relatórios' };
+      case 'central-envios':
+        return { title: 'Central de Envios Automáticos (Drive Webhook)', desc: 'Fila relacional de guias, dupla conferência de competência, disparo em lote e aviso WhatsApp 1 clique' };
       default:
         return { title: 'GestUp', desc: 'Consultoria Financeira e Tributária' };
     }

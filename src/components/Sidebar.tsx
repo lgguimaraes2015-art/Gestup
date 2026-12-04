@@ -22,6 +22,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Send,
   X
 } from 'lucide-react';
 
@@ -103,6 +104,13 @@ export function Sidebar() {
           id: 'declaracoes',
           label: 'Declarações Fiscais',
           icon: FileText
+        },
+        {
+          id: 'central-envios',
+          label: 'Central de Envios',
+          icon: Send,
+          badge: 'AUTO',
+          highlight: 'green'
         },
         ...(userRole !== 'operacional_dp' ? [
           {

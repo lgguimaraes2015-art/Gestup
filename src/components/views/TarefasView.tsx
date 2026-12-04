@@ -1306,6 +1306,8 @@ export function TarefasView({ modalOpen, setModalOpen }: TarefasViewProps) {
                                 ? 'bg-emerald-50 text-brand-green border border-emerald-200'
                                 : tarefa.status === 'Atrasada'
                                 ? 'bg-red-50 text-red-600 border border-red-200'
+                                : tarefa.status === 'Aguardando Envio'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-300'
                                 : tarefa.status === 'Em Andamento'
                                 ? 'bg-blue-50 text-brand-blue border border-blue-200'
                                 : 'bg-slate-100 text-slate-600 border border-slate-200'

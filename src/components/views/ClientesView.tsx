@@ -102,6 +102,7 @@ export function ClientesView() {
   const [cnpjCpf, setCnpjCpf] = useState('');
   const [email, setEmail] = useState('');
   const [telefone, setTelefone] = useState('');
+  const [drivePastaNome, setDrivePastaNome] = useState('');
   const [receberGuiasWhats, setReceberGuiasWhats] = useState(true);
   const [regime, setRegime] = useState<RegimeTributario>('Simples Nacional');
   const [responsavel, setResponsavel] = useState(colaboradores[0]?.nome || '');
@@ -165,6 +166,7 @@ export function ClientesView() {
     setCnpjCpf(cli.cnpj_cpf);
     setEmail(cli.email);
     setTelefone(cli.telefone);
+    setDrivePastaNome(cli.drive_pasta_nome || '');
     setReceberGuiasWhats(cli.receber_guias_whatsapp !== false);
     setRegime(cli.regime_tributario);
     setResponsavel(cli.responsavel);
@@ -188,6 +190,7 @@ export function ClientesView() {
       email,
       telefone,
       whatsapp: telefone,
+      drive_pasta_nome: drivePastaNome.trim() || undefined,
       receber_guias_whatsapp: receberGuiasWhats,
       contatos_notificacao: contatosLista,
       regime_tributario: regime,
@@ -223,6 +226,7 @@ export function ClientesView() {
         email,
         telefone,
         whatsapp: telefone,
+        drive_pasta_nome: drivePastaNome.trim() || undefined,
         receber_guias_whatsapp: receberGuiasWhats,
         contatos_notificacao: contatosLista,
         regime_tributario: regime,
@@ -254,6 +258,7 @@ export function ClientesView() {
     setCnpjCpf('');
     setEmail('');
     setTelefone('');
+    setDrivePastaNome('');
     setContatosLista([]);
     setNovoContatoNome('');
     setNovoContatoTelefone('');
@@ -944,19 +949,34 @@ export function ClientesView() {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Consultor Responsável</label>
-                    <select
-                      value={responsavel}
-                      onChange={e => setResponsavel(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
-                    >
-                      {colaboradores.map(c => (
-                        <option key={c.id} value={c.nome}>{c.nome}</option>
-                      ))}
-                      <option value="Guilherme">Guilherme</option>
-                      <option value="Ygor">Ygor</option>
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Consultor Responsável</label>
+                      <select
+                        value={responsavel}
+                        onChange={e => setResponsavel(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                      >
+                        {colaboradores.map(c => (
+                          <option key={c.id} value={c.nome}>{c.nome}</option>
+                        ))}
+                        <option value="Guilherme">Guilherme</option>
+                        <option value="Ygor">Ygor</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Nome da Pasta no Google Drive <span className="text-slate-400 font-normal">(Automação de Guias)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: POWERSONG ou Clínica Nova (opcional)"
+                        value={drivePastaNome}
+                        onChange={e => setDrivePastaNome(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-blue/20"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

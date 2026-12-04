@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import {
+  encontrarTarefaCompativel,
+  extrairCompetenciaDeArquivo,
+  inferirTipoImposto,
+  montarLinkWhatsAppGuia,
+  verificarDivergenciaCompetencia,
+  vincularClienteAutomatico
+} from '../guiasHelpers';
+import { Cliente, Tarefa } from '@/types';
+
+describe('Automação de Guias — Helpers Determinísticos', () => {
+  it('extrai competência MM/AAAA dos padrões clássicos (DAS1126, INSS1126, DARF1126, FGTS1126 e separadores)', () => {
+    expect(extrairCompetenciaDeArquivo('DAS1126.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('INSS1126.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('DARF1126.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('FGTS1126.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('DAS_03_2026.pdf')?.competencia).toBe('03/2026');
+    expect(extrairCompetenciaDeArquivo('FGTS-2026-10.pdf')?.competencia).toBe('10/2026');
+    expect(extrairCompetenciaDeArquivo('Guia_122026.pdf')?.competencia).toBe('12/2026');
+  });
+
+  it('detecta divergência quando DAS1126.pdf é salvo na pasta 2026/10 e aprova quando em 2026/11', () => {
+    const divergente = verificarDivergenciaCompetencia({
+      nomeArquivo: 'DAS1126.pdf',
+      pastaAno: '2026',
+      pastaMes: '10 - Outubro'
+    });
+    expect(divergente.competencia).toBe('11/2026');
+    expect(divergente.alertaDivergencia).toContain('11/2026');
+    expect(divergente.alertaDivergencia).toContain('2026/10');
+
+    const conferido = verificarDivergenciaCompetencia({
+      nomeArquivo: 'DAS1126.pdf',
+      pastaAno: '2026',
+      pastaMes: 'Novembro'
+    });
+    expect(conferido.competencia).toBe('11/2026');
+    expect(conferido.alertaDivergencia).toBeNull();
+  });
+
+  it('vincula cliente priorizando drive_pasta_nome antes do nome normalizado', () => {
+    const clientes: Cliente[] = [
+      {
+        id: 'cli-1',
+        nome: 'Academia Powersong Ltda',
+        drive_pasta_nome: 'POWERSONG',
+        cnpj_cpf: '00.000.000/0001-01',
+        email: 'fin@powersong.com',
+        telefone: '19999990001',
+        regime_tributario: 'Simples Nacional',
+        status: 'Ativo',
+        responsavel: 'Guilherme',
+        honorario_mensal: 1800,
+        dia_vencimento: 10,
+        endereco: 'Rua A',
+        created_at: '2026-01-01'
+      },
+      {
+        id: 'cli-2',
+        nome: 'Clínica Odonto Saúde S/A',
+        cnpj_cpf: '00.000.000/0001-02',
+        email: 'fin@clinica.com',
+        telefone: '19999990002',
+        regime_tributario: 'Lucro Presumido',
+        status: 'Ativo',
+        responsavel: 'Ygor',
+        honorario_mensal: 2400,
+        dia_vencimento: 15,
+        endereco: 'Rua B',
+        created_at: '2026-01-01'
+      }
+    ];
+
+    expect(vincularClienteAutomatico('POWERSONG', clientes)?.id).toBe('cli-1');
+    expect(vincularClienteAutomatico('Clinica Odonto Saude', clientes)?.id).toBe('cli-2');
+    expect(vincularClienteAutomatico('Empresa Desconhecida XYZ', clientes)).toBeNull();
+  });
+
+  it('localiza tarefa em aberto compatível usando sinônimos de imposto', () => {
+    const tarefas: Tarefa[] = [
+      {
+        id: 'tar-1',
+        titulo: 'Apuração e Guia DAS - Simples',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Alta',
+        cliente_id: 'cli-1',
+        cliente_nome: 'Academia Powersong Ltda',
+        responsavel: 'Guilherme',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-18',
+        categoria: 'Fiscal',
+        competencia: '11/2026',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-11-01'
+      },
+      {
+        id: 'tar-2',
+        titulo: 'Fechamento DCTFWeb / INSS',
+        tipo: 'Recorrente',
+        status: 'Em Andamento',
+        prioridade: 'Normal',
+        cliente_id: 'cli-1',
+        cliente_nome: 'Academia Powersong Ltda',
+        responsavel: 'Ygor',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-18',
+        categoria: 'Pessoal',
+        competencia: '11/2026',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-11-01'
+      }
+    ];
+
+    expect(encontrarTarefaCompativel(tarefas, 'cli-1', '11/2026', 'Simples Nacional')?.id).toBe('tar-1');
+    expect(encontrarTarefaCompativel(tarefas, 'cli-1', '11/2026', 'INSS')?.id).toBe('tar-2');
+    expect(encontrarTarefaCompativel(tarefas, 'cli-1', '10/2026', 'Simples Nacional')).toBeNull();
+    expect(inferirTipoImposto('', 'FGTS1126.pdf')).toBe('FGTS');
+  });
+
+  it('gera link wa.me/55 com mensagem personalizada da guia', () => {
+    const url = montarLinkWhatsAppGuia({
+      clienteNome: 'Academia Powersong',
+      telefone: '(19) 99208-0639',
+      tipoImposto: 'Simples Nacional',
+      competencia: '11/2026',
+      driveFileUrl: 'https://drive.google.com/file/d/abc123/view'
+    });
+
+    expect(url).toContain('https://wa.me/5519992080639?text=');
+    expect(decodeURIComponent(url || '')).toContain(
+      'Olá Academia Powersong, a guia de Simples Nacional ref. 11/2026 já foi apurada e está disponível aqui: https://drive.google.com/file/d/abc123/view'
+    );
+  });
+});

@@ -1,5 +1,5 @@
 export type Departamento = 'Fiscal' | 'Contábil' | 'Pessoal' | 'Pessoal/RH' | 'Financeiro' | 'Administrativo' | 'Outros' | 'Societário' | 'Geral';
-export type StatusTarefa = 'Pendente' | 'Em Andamento' | 'Concluída' | 'Atrasada' | 'Pausada';
+export type StatusTarefa = 'Pendente' | 'Em Andamento' | 'Aguardando Envio' | 'Concluída' | 'Atrasada' | 'Pausada';
 export type Prioridade = 'Baixa' | 'Normal' | 'Alta' | 'Urgente';
 export type RegimeTributario = 'Simples Nacional' | 'Lucro Presumido' | 'Lucro Real' | 'MEI' | 'Isento';
 
@@ -96,6 +96,7 @@ export interface Cliente {
   email: string;
   telefone: string;
   whatsapp?: string;
+  drive_pasta_nome?: string; // Nome exato/abreviado da pasta do cliente no Google Drive (automação de guias)
   receber_guias_whatsapp?: boolean; // Se flegado, guias anexadas são enviadas automaticamente por WhatsApp
   contatos_notificacao?: ContatoNotificacao[]; // Múltiplos contatos (individuais ou grupos)
   regime_tributario: RegimeTributario;
@@ -1064,5 +1065,43 @@ export interface DPFechamentoPonto {
   fechado_por?: string;
   fechado_em?: string;
 }
+
+// ================= MÓDULO DE AUTOMAÇÃO DE GUIAS (DRIVE WEBHOOK + CENTRAL DE ENVIOS) =================
+
+export type AutomacaoFilaStatus =
+  | 'pendente_aprovacao'
+  | 'aprovado_email'
+  | 'enviado_email'
+  | 'enviado_whatsapp'
+  | 'concluido'
+  | 'erro'
+  | 'descartado';
+
+export interface AutomacaoFilaGuia {
+  id: string;
+  drive_file_id: string;
+  drive_file_url: string;
+  nome_arquivo: string;
+  caminho_pasta: string;
+  pasta_cliente_nome: string;
+  cliente_id: string | null;
+  tipo_imposto: string;
+  competencia: string; // MM/AAAA
+  alerta_divergencia: string | null;
+  tarefa_id: string | null;
+  status: AutomacaoFilaStatus;
+  erro_log: string | null;
+  whatsapp_enviado_em?: string | null;
+  created_at: string;
+  updated_at: string;
+  enviado_em: string | null;
+  // Campos enriquecidos em tempo de consulta (JOIN lógico com gestup_v2_clientes / gestup_v2_tarefas)
+  cliente_nome?: string | null;
+  cliente_email?: string | null;
+  cliente_whatsapp?: string | null;
+  tarefa_titulo?: string | null;
+  tarefa_status?: StatusTarefa | null;
+}
+
 
 

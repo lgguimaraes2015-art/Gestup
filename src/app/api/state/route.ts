@@ -9,7 +9,9 @@ const ALLOWED_KEYS_SET = new Set<string>(CLOUD_SYNC_KEYS);
 const HISTORY_KEYS_SET = new Set<string>([
   'gestup_v2_honorarios',
   'gestup_v2_tarefas',
-  'gestup_v2_clientes'
+  'gestup_v2_clientes',
+  'gestup_v2_dp_funcionarios',
+  'gestup_v2_dp_fechamentos_ponto'
 ]);
 
 const NO_CACHE_HEADERS = {

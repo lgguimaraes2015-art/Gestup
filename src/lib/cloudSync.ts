@@ -17,7 +17,9 @@ export const CLOUD_SYNC_KEYS = [
   'gestup_v2_dp_empresas_config',
   'gestup_v2_dp_funcionarios',
   'gestup_v2_dp_controle_vencimentos',
-  'gestup_v2_dp_diario_bordo'
+  'gestup_v2_dp_diario_bordo',
+  'gestup_v2_dp_fechamentos_ponto',
+  'gestup_v2_dp_feriados'
 ] as const;
 
 export type CloudSyncKey = (typeof CLOUD_SYNC_KEYS)[number];

@@ -1,0 +1,368 @@
+import { jsPDF } from 'jspdf';
+import * as XLSX from 'xlsx';
+import {
+  Cliente,
+  DPFechamentoPonto,
+  DPFuncionario,
+  PontoApuracaoFuncionario
+} from '@/types';
+import {
+  formatarDataBR,
+  formatarMinutosParaHHMM,
+  obterNomeDiaSemanaCurto
+} from './timeUtils';
+
+const fmtBRL = (v: number) =>
+  `R$ ${(Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * Gera Relatório Oficial de Conferência de Ponto em PDF (A4) para envio ao cliente ou arquivo interno.
+ */
+export function exportarRelatorioPontoPDF(params: {
+  fechamento: DPFechamentoPonto;
+  apuracao: PontoApuracaoFuncionario;
+  empresa?: Cliente;
+  funcionario?: DPFuncionario;
+}) {
+  const { fechamento, apuracao, empresa, funcionario } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 12;
+  const contentWidth = pageWidth - margin * 2;
+  let y = 14;
+
+  // 1. Cabeçalho institucional
+  doc.setFillColor(15, 23, 42); // slate-900
+  doc.roundedRect(margin, y, contentWidth, 24, 3, 3, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('fin.up Consultoria  |  Relatório de Conferência de Ponto (CLT)', margin + 5, y + 9);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text(
+    `Competência: ${fechamento.competencia}  •  Status: ${fechamento.status}  •  Emitido em ${new Date().toLocaleDateString('pt-BR')}`,
+    margin + 5,
+    y + 15.5
+  );
+  doc.text(
+    `Empresa: ${empresa?.nome || fechamento.empresa_nome}  ${empresa?.cnpj_cpf ? `(${empresa.cnpj_cpf})` : ''}`,
+    margin + 5,
+    y + 20.5
+  );
+  y += 29;
+
+  // 2. Bloco de Dados do Colaborador e Regras Aplicadas
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, y, contentWidth, 23, 2, 2, 'FD');
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(`Colaborador: ${apuracao.funcionario_nome}`, margin + 4, y + 6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  const cargoTxt = funcionario?.cargo || 'Não informado';
+  const cpfTxt = funcionario?.cpf || '-';
+  doc.text(`Cargo: ${cargoTxt}   |   CPF: ${cpfTxt}   |   Valor-Hora Base: ${fmtBRL(apuracao.resumo.valor_hora_base)}`, margin + 4, y + 11.5);
+
+  const cfg = apuracao.config_aplicada;
+  const regraJornada =
+    cfg.tipo_jornada === 'horista_flexivel' ? 'Horista Flexível (Batida Real)' : 'Mensalista / Grade Fixa';
+  const regraVr = cfg.regra_vr.ativo
+    ? `VR > ${formatarMinutosParaHHMM(cfg.regra_vr.gatilho_minutos)} (${cfg.regra_vr.base_calculo === 'bruto' ? 'Bruto' : 'Líquido'}${cfg.regra_vr.aplicar_tolerancia_clt_vr ? ' c/ Tol. CLT' : ''}) • ${fmtBRL(cfg.regra_vr.valor_unitario)}`
+    : 'VR Desativado';
+  doc.text(
+    `Regime: ${regraJornada}  |  Meta Diária: ${formatarMinutosParaHHMM(cfg.jornada_diaria_minutos)}  |  Pausa: ${cfg.pausa_padrao_minutos} min  |  Tol. CLT: ${cfg.tolerancia_clt_ativa ? 'Ativa' : 'Inativa'}`,
+    margin + 4,
+    y + 16.5
+  );
+  doc.text(`Benefício VR: ${regraVr}  |  HE: ${cfg.regra_he.percentual_he_1}% / ${cfg.regra_he.percentual_he_2}%`, margin + 4, y + 21);
+  y += 27;
+
+  // 3. Tabela Dia a Dia
+  const colHeaders = [
+    { label: 'Data', x: margin + 2 },
+    { label: 'Batidas', x: margin + 24 },
+    { label: 'Bruto', x: margin + 62 },
+    { label: 'Pausa', x: margin + 75 },
+    { label: 'Líq.', x: margin + 88 },
+    { label: 'Normal', x: margin + 101 },
+    { label: 'HE 50', x: margin + 115 },
+    { label: 'HE 100', x: margin + 128 },
+    { label: 'Not.', x: margin + 142 },
+    { label: 'VR', x: margin + 153 },
+    { label: 'Obs / Status', x: margin + 162 }
+  ];
+
+  const desenharCabecalhoTabela = () => {
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentWidth, 6.5, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    for (const h of colHeaders) {
+      doc.text(h.label, h.x, y + 4.5);
+    }
+    y += 7;
+  };
+
+  desenharCabecalhoTabela();
+
+  const mapaImportados = new Map(apuracao.dias_importados.map(d => [d.data, d]));
+
+  apuracao.dias_apurados.forEach((dia, idx) => {
+    if (y > 270) {
+      doc.addPage();
+      y = 14;
+      desenharCabecalhoTabela();
+    }
+
+    const imp = mapaImportados.get(dia.data);
+    if (idx % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, y - 0.5, contentWidth, 5.8, 'F');
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(30, 41, 59);
+
+    const dataLabel = `${formatarDataBR(dia.data).slice(0, 5)} ${obterNomeDiaSemanaCurto(dia.data)}`;
+    const batidasTxt = dia.batidas_efetivas.length > 0 ? dia.batidas_efetivas.join(' - ') : 'Folga / S/ Bat.';
+
+    doc.text(dataLabel, colHeaders[0].x, y + 3.5);
+    doc.text(batidasTxt.slice(0, 25), colHeaders[1].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.tempo_bruto_min), colHeaders[2].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.pausa_descontada_min), colHeaders[3].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.tempo_liquido_min), colHeaders[4].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.horas_normais_min), colHeaders[5].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.he_50_min), colHeaders[6].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.he_100_min), colHeaders[7].x, y + 3.5);
+    doc.text(formatarMinutosParaHHMM(dia.adicional_noturno_min), colHeaders[8].x, y + 3.5);
+
+    if (dia.vr_devido) {
+      doc.setTextColor(0, 150, 68);
+      doc.setFont('helvetica', 'bold');
+      doc.text('SIM', colHeaders[9].x, y + 3.5);
+    } else {
+      doc.setTextColor(148, 163, 184);
+      doc.text('Não', colHeaders[9].x, y + 3.5);
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    const obsPartes: string[] = [];
+    if (dia.eh_feriado) obsPartes.push('Feriado');
+    if (dia.batida_impar) obsPartes.push('ERRO Bat. Ímpar');
+    if (imp?.ajuste_manual) obsPartes.push(`Ajuste: ${imp.ajuste_manual.justificativa}`);
+    else if (dia.divergencia_pontomais) obsPartes.push('Corrigido CLT');
+    const obsFinal = obsPartes.join('; ');
+    doc.text(obsFinal.length > 22 ? obsFinal.slice(0, 22) + '...' : obsFinal || '-', colHeaders[10].x, y + 3.5);
+
+    y += 5.8;
+  });
+
+  // 4. Quadro de Totais & Prévia Financeira
+  if (y > 225) {
+    doc.addPage();
+    y = 16;
+  }
+  y += 4;
+  const r = apuracao.resumo;
+  doc.setFillColor(235, 242, 255);
+  doc.setDrawColor(191, 219, 254);
+  doc.roundedRect(margin, y, contentWidth, 34, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(0, 82, 204);
+  doc.text('RESUMO CONSOLIDADO DA COMPETÊNCIA & PRÉVIA FINANCEIRA ESTIMADA', margin + 4, y + 6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `Horas Normais: ${formatarMinutosParaHHMM(r.total_normais_min)} (${fmtBRL(r.valor_normais)})`,
+    margin + 4,
+    y + 13
+  );
+  doc.text(
+    `HE ${cfg.regra_he.percentual_he_1}%: ${formatarMinutosParaHHMM(r.total_he_50_min)} (${fmtBRL(r.valor_he_50)})`,
+    margin + 72,
+    y + 13
+  );
+  doc.text(
+    `HE ${cfg.regra_he.percentual_he_2}%: ${formatarMinutosParaHHMM(r.total_he_100_min)} (${fmtBRL(r.valor_he_100)})`,
+    margin + 132,
+    y + 13
+  );
+
+  doc.text(
+    `Adic. Noturno: ${formatarMinutosParaHHMM(r.total_noturno_min)} (${fmtBRL(r.valor_noturno)})`,
+    margin + 4,
+    y + 19.5
+  );
+  doc.text(
+    `Faltas/Atrasos: ${formatarMinutosParaHHMM(r.total_faltas_min)} (-${fmtBRL(r.valor_desconto_faltas)})`,
+    margin + 72,
+    y + 19.5
+  );
+  doc.text(
+    `Vales-Refeição: ${r.total_vrs} un. (${fmtBRL(r.valor_vr_total)})`,
+    margin + 132,
+    y + 19.5
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 150, 68);
+  doc.text(
+    `Prévia Total Estimada (Horas + Adicionais + VR - Faltas): ${fmtBRL(r.valor_total_estimado)}`,
+    margin + 4,
+    y + 28.5
+  );
+  y += 40;
+
+  // 5. Log de Ajustes Manuais Auditáveis (se houver)
+  const ajustes = apuracao.dias_importados.filter(d => d.ajuste_manual);
+  if (ajustes.length > 0) {
+    if (y > 245) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`AJUSTES MANUAIS AUDITÁVEIS REGISTRADOS (${ajustes.length}):`, margin, y);
+    y += 4.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    for (const d of ajustes) {
+      if (y > 272) {
+        doc.addPage();
+        y = 16;
+      }
+      const aj = d.ajuste_manual!;
+      const line = `• ${formatarDataBR(d.data)} — ${aj.justificativa} (por ${aj.alterado_por})`;
+      doc.text(line.slice(0, 115), margin + 2, y);
+      y += 4;
+    }
+    y += 4;
+  }
+
+  // 6. Assinaturas
+  if (y > 250) {
+    doc.addPage();
+    y = 20;
+  }
+  y += 12;
+  const colW = contentWidth / 2 - 8;
+  doc.setDrawColor(148, 163, 184);
+  doc.line(margin, y, margin + colW, y);
+  doc.line(margin + colW + 16, y, margin + contentWidth, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text(`Conferência / Empregador (${empresa?.nome || fechamento.empresa_nome})`, margin, y + 4.5);
+  doc.text(`Colaborador(a): ${apuracao.funcionario_nome}`, margin + colW + 16, y + 4.5);
+
+  const nomeArq = `Fechamento_Ponto_${apuracao.funcionario_nome.replace(/[^a-zA-Z0-9]/g, '_')}_${fechamento.competencia.replace('/', '_')}.pdf`;
+  doc.save(nomeArq);
+}
+
+/**
+ * Exporta planilha Excel (.xlsx) pronta para folha de pagamento com:
+ * - Aba 1: Resumo Folha (1 linha por funcionário com horas e valores estimados)
+ * - Aba 2: Analítico Dia a Dia (todas as marcações, Pontomais × Motor CLT, VR e justificativas)
+ */
+export function exportarFechamentoPontoExcel(fechamento: DPFechamentoPonto) {
+  const wb = XLSX.utils.book_new();
+
+  // Aba 1: Resumo consolidado por funcionário
+  const linhasResumo = fechamento.apuracoes.map(ap => ({
+    Empresa: fechamento.empresa_nome,
+    Competência: fechamento.competencia,
+    Status: fechamento.status,
+    Colaborador: ap.funcionario_nome,
+    'Tipo Jornada': ap.config_aplicada.tipo_jornada === 'horista_flexivel' ? 'Horista Flexível' : 'Mensalista Fixa',
+    'Dias Trabalhados': ap.resumo.total_dias_trabalhados,
+    'Valor-Hora (R$)': ap.resumo.valor_hora_base,
+    'Horas Normais': formatarMinutosParaHHMM(ap.resumo.total_normais_min),
+    'HE 50%': formatarMinutosParaHHMM(ap.resumo.total_he_50_min),
+    'HE 100%': formatarMinutosParaHHMM(ap.resumo.total_he_100_min),
+    'Adicional Noturno': formatarMinutosParaHHMM(ap.resumo.total_noturno_min),
+    'Faltas / Atrasos': formatarMinutosParaHHMM(ap.resumo.total_faltas_min),
+    'Qtd VRs': ap.resumo.total_vrs,
+    'Vlr Normais (R$)': ap.resumo.valor_normais,
+    'Vlr HE 50% (R$)': ap.resumo.valor_he_50,
+    'Vlr HE 100% (R$)': ap.resumo.valor_he_100,
+    'Vlr Noturno (R$)': ap.resumo.valor_noturno,
+    'Desc. Faltas (R$)': ap.resumo.valor_desconto_faltas,
+    'Vlr VR Total (R$)': ap.resumo.valor_vr_total,
+    'Total Estimado (R$)': ap.resumo.valor_total_estimado,
+    'Alertas Críticos': ap.resumo.qtd_alertas_criticos,
+    'Divergências Pontomais Corrigidas': ap.resumo.qtd_divergencias_pontomais
+  }));
+
+  const wsResumo = XLSX.utils.json_to_sheet(linhasResumo);
+  wsResumo['!cols'] = [
+    { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 28 }, { wch: 18 },
+    { wch: 14 }, { wch: 14 }, { wch: 13 }, { wch: 10 }, { wch: 10 },
+    { wch: 16 }, { wch: 15 }, { wch: 9 }, { wch: 15 }, { wch: 14 },
+    { wch: 14 }, { wch: 14 }, { wch: 15 }, { wch: 15 }, { wch: 18 },
+    { wch: 14 }, { wch: 24 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo Folha');
+
+  // Aba 2: Analítico dia a dia
+  const linhasAnalitico: Record<string, string | number>[] = [];
+  for (const ap of fechamento.apuracoes) {
+    const mapaImp = new Map(ap.dias_importados.map(d => [d.data, d]));
+    for (const d of ap.dias_apurados) {
+      const imp = mapaImp.get(d.data);
+      linhasAnalitico.push({
+        Colaborador: ap.funcionario_nome,
+        Data: formatarDataBR(d.data),
+        'Dia Sem.': obterNomeDiaSemanaCurto(d.data),
+        Feriado: d.eh_feriado ? (d.feriado_nome || 'Sim') : 'Não',
+        Batidas: d.batidas_efetivas.join(' | ') || '-',
+        Bruto: formatarMinutosParaHHMM(d.tempo_bruto_min),
+        Pausa: formatarMinutosParaHHMM(d.pausa_descontada_min),
+        'Origem Pausa': d.origem_pausa,
+        Líquido: formatarMinutosParaHHMM(d.tempo_liquido_min),
+        'Motor Normais': formatarMinutosParaHHMM(d.horas_normais_min),
+        'Motor HE 50%': formatarMinutosParaHHMM(d.he_50_min),
+        'Motor HE 100%': formatarMinutosParaHHMM(d.he_100_min),
+        'Motor Noturno': formatarMinutosParaHHMM(d.adicional_noturno_min),
+        'Motor Faltas': formatarMinutosParaHHMM(d.faltas_min),
+        'Pontomais HE 50%': formatarMinutosParaHHMM(imp?.pontomais_original.he_50_min || 0),
+        'Pontomais HE 100%': formatarMinutosParaHHMM(imp?.pontomais_original.he_100_min || 0),
+        'Pontomais Faltas': formatarMinutosParaHHMM(imp?.pontomais_original.faltantes_min || 0),
+        'VR Devido': d.vr_devido ? 'SIM' : 'NÃO',
+        'Motivo VR': d.vr_motivo,
+        Alertas: d.alertas.map(a => `[${a.nivel.toUpperCase()}] ${a.titulo}`).join(' ; ') || '-',
+        'Ajuste Manual / Justificativa': imp?.ajuste_manual
+          ? `${imp.ajuste_manual.justificativa} (${imp.ajuste_manual.alterado_por})`
+          : '-'
+      });
+    }
+  }
+
+  const wsAnalitico = XLSX.utils.json_to_sheet(linhasAnalitico);
+  wsAnalitico['!cols'] = [
+    { wch: 26 }, { wch: 12 }, { wch: 9 }, { wch: 24 }, { wch: 24 },
+    { wch: 9 }, { wch: 9 }, { wch: 12 }, { wch: 9 }, { wch: 13 },
+    { wch: 12 }, { wch: 12 }, { wch: 13 }, { wch: 12 }, { wch: 15 },
+    { wch: 15 }, { wch: 15 }, { wch: 10 }, { wch: 36 }, { wch: 42 }, { wch: 36 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsAnalitico, 'Analitico Dia a Dia');
+
+  const nomeArquivo = `Fechamento_Ponto_${fechamento.empresa_nome.replace(/[^a-zA-Z0-9]/g, '_')}_${fechamento.competencia.replace('/', '_')}.xlsx`;
+  XLSX.writeFile(wb, nomeArquivo);
+}

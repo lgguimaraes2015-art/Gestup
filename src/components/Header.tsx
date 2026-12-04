@@ -104,6 +104,8 @@ export function Header({ onNovaTarefaClick, onNovoLeadClick }: HeaderProps) {
         return { title: 'Portal do Cliente fin.up', desc: 'Espaço seguro para entrega de guias e recebimento de documentos' };
       case 'dp-sst':
         return { title: 'Central de Gestão de DP, SST & Prontuário Trabalhista', desc: 'Cockpit operacional de alertas, controle de PGR/PCMSO, Diário de Bordo e Dossiê Trabalhista' };
+      case 'fechamento-ponto':
+        return { title: 'Fechamento de Ponto (Pontomais • CLT • Horistas)', desc: 'Motor 100% determinístico em minutos inteiros, auditoria de divergências, controle de VR e relatórios' };
       default:
         return { title: 'GestUp', desc: 'Consultoria Financeira e Tributária' };
     }

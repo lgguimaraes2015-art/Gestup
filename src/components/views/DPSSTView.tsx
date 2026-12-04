@@ -14,8 +14,12 @@ import {
   DPCategoriaVencimento,
   DPStatusVencimento,
   DPStatusFuncionario,
-  DPTipoContrato
+  DPTipoContrato,
+  DPConfigPontoFuncionario
 } from '@/types';
+import { ConfigPontoEditor } from '@/components/ponto/ConfigPontoEditor';
+import { criarConfigPontoPadrao, formatarMinutosParaHHMM } from '@/lib/ponto/timeUtils';
+import { calcularValorHoraBase } from '@/lib/ponto/cltEngine';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -2263,6 +2267,75 @@ export function DPSSTView() {
                     </div>
                   </div>
 
+                  {/* Resumo das Regras de Fechamento de Ponto (CLT / Horista / VR) */}
+                  {(() => {
+                    const cfgPonto = criarConfigPontoPadrao(funcionarioAtivo);
+                    const valorHora = calcularValorHoraBase(cfgPonto, funcionarioAtivo.salario_base);
+                    return (
+                      <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Clock className="w-4 h-4 text-brand-blue" />
+                            <h4 className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                              Regras de Fechamento de Ponto (Pontomais / CLT)
+                            </h4>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                funcionarioAtivo.config_ponto
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {funcionarioAtivo.config_ponto ? 'Personalizado' : 'Padrão Automático'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                            <span>
+                              Regime:{' '}
+                              <strong className="text-slate-900">
+                                {cfgPonto.tipo_jornada === 'horista_flexivel'
+                                  ? 'Horista Flexível (Batida Real)'
+                                  : 'Mensalista / Grade Fixa'}
+                              </strong>
+                            </span>
+                            <span>
+                              Meta Diária:{' '}
+                              <strong className="font-mono text-slate-900">
+                                {formatarMinutosParaHHMM(cfgPonto.jornada_diaria_minutos)}
+                              </strong>
+                            </span>
+                            <span>
+                              Pausa: <strong className="text-slate-900">{cfgPonto.pausa_padrao_minutos} min</strong>
+                            </span>
+                            <span>
+                              VR:{' '}
+                              <strong className="text-slate-900">
+                                {cfgPonto.regra_vr.ativo
+                                  ? `> ${formatarMinutosParaHHMM(cfgPonto.regra_vr.gatilho_minutos)} (${cfgPonto.regra_vr.base_calculo})`
+                                  : 'Desativado'}
+                              </strong>
+                            </span>
+                            <span>
+                              Valor-Hora:{' '}
+                              <strong className="text-brand-blue">
+                                R$ {valorHora.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setFuncionarioEmEdicao(funcionarioAtivo)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-brand-blue text-white font-bold text-xs transition-all shrink-0"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Editar Regras de Ponto</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+
                   {/* Google Drive & Ficha de Registro */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {/* Pasta no Drive */}
@@ -4062,6 +4135,11 @@ function EditarFuncionarioModal({
   const [fichaPdfUrl, setFichaPdfUrl] = useState(funcionario.ficha_registro_pdf_url || '');
   const [fichaPdfNome, setFichaPdfNome] = useState(funcionario.ficha_registro_pdf_nome || '');
   const [observacoes, setObservacoes] = useState(funcionario.observacoes || '');
+  const configPontoInicial = useMemo(() => criarConfigPontoPadrao(funcionario), [funcionario]);
+  const [configPonto, setConfigPonto] = useState<DPConfigPontoFuncionario>(() =>
+    criarConfigPontoPadrao(funcionario)
+  );
+  const [mostrarConfigPonto, setMostrarConfigPonto] = useState<boolean>(Boolean(funcionario.config_ponto));
 
   const autorInicial =
     userRole === 'operacional_dp'
@@ -4098,6 +4176,11 @@ function EditarFuncionarioModal({
 
   const salarioNumerico = parseFloat(String(salario).replace(',', '.')) || 0;
 
+  const configPontoAlterado = useMemo(
+    () => JSON.stringify(configPonto) !== JSON.stringify(configPontoInicial),
+    [configPonto, configPontoInicial]
+  );
+
   // Calcula ao vivo quantos campos foram realmente modificados
   const totalAlterados = useMemo(() => {
     let count = 0;
@@ -4125,12 +4208,13 @@ function EditarFuncionarioModal({
     if (!eq(driveUrl, funcionario.drive_folder_funcionario_url)) count++;
     if (!eq(fichaPdfUrl, funcionario.ficha_registro_pdf_url)) count++;
     if (!eq(observacoes, funcionario.observacoes)) count++;
+    if (configPontoAlterado) count++;
     return count;
   }, [
     empresaId, nome, cpf, rg, pisNis, ctps, dataNascimento, telefone, email,
     cargo, cbo, departamento, salarioNumerico, tipoContrato, jornada,
     dataAdmissao, vencExp1, vencExp2, status, dataDesligamento,
-    driveUrl, fichaPdfUrl, observacoes, funcionario
+    driveUrl, fichaPdfUrl, observacoes, configPontoAlterado, funcionario
   ]);
 
   const motivosRapidos = [
@@ -4170,7 +4254,8 @@ function EditarFuncionarioModal({
         drive_folder_funcionario_url: driveUrl.trim() || undefined,
         ficha_registro_pdf_url: fichaPdfUrl || undefined,
         ficha_registro_pdf_nome: fichaPdfUrl ? (fichaPdfNome || undefined) : undefined,
-        observacoes: observacoes.trim() || undefined
+        observacoes: observacoes.trim() || undefined,
+        ...(configPontoAlterado || funcionario.config_ponto ? { config_ponto: configPonto } : {})
       },
       {
         alterado_por: alteradoPor.trim() || autorInicial,
@@ -4541,6 +4626,33 @@ function EditarFuncionarioModal({
                 className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none resize-y"
               />
             </div>
+          </div>
+
+          {/* Seção 4.1: Regras de Fechamento de Ponto (Pontomais / CLT / VR) */}
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-brand-blue shrink-0" />
+                <h4 className="text-[11px] font-black text-slate-700 uppercase tracking-wider">
+                  Regras de Fechamento de Ponto (CLT / Horista / VR)
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMostrarConfigPonto(prev => !prev)}
+                className="px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition-all"
+              >
+                {mostrarConfigPonto ? 'Ocultar Regras de Ponto' : 'Expandir / Configurar Regras de Ponto'}
+              </button>
+            </div>
+
+            {mostrarConfigPonto && (
+              <ConfigPontoEditor
+                value={configPonto}
+                onChange={setConfigPonto}
+                salarioBase={salarioNumerico}
+              />
+            )}
           </div>
 
           {/* Seção 5: Registro de Auditoria (Histórico de Alterações) */}

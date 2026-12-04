@@ -17,6 +17,7 @@ import { ConfiguracoesView } from '@/components/views/ConfiguracoesView';
 import { ColaboradoresView } from '@/components/views/ColaboradoresView';
 import { RadarFiscalView } from '@/components/views/RadarFiscalView';
 import { DPSSTView } from '@/components/views/DPSSTView';
+import { FechamentoPontoView } from '@/components/views/FechamentoPontoView';
 
 export default function Home() {
   const { activeTab } = useApp();
@@ -48,6 +49,8 @@ export default function Home() {
           )}
 
           {activeTab === 'dp-sst' && <DPSSTView />}
+
+          {activeTab === 'fechamento-ponto' && <FechamentoPontoView />}
 
           {activeTab === 'clientes' && <ClientesView />}
 

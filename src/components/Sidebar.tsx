@@ -21,6 +21,7 @@ import {
   PanelLeftOpen,
   ChevronLeft,
   ChevronRight,
+  Clock,
   X
 } from 'lucide-react';
 
@@ -84,6 +85,13 @@ export function Sidebar() {
           label: 'Gestão de DP & SST',
           icon: ShieldCheck,
           badge: 'NOVO',
+          highlight: 'blue'
+        },
+        {
+          id: 'fechamento-ponto',
+          label: 'Fechamento de Ponto',
+          icon: Clock,
+          badge: 'CLT',
           highlight: 'blue'
         },
         {

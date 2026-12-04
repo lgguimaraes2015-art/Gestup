@@ -48,7 +48,10 @@ import {
   DPHistoricoAlteracaoFuncionario,
   DPControleVencimento,
   DPDiarioBordo,
-  DPAnexoOcorrencia
+  DPAnexoOcorrencia,
+  DPFechamentoPonto,
+  DPFeriado,
+  DPConfigPontoFuncionario
 } from '@/types';
 import {
   initialClientes,
@@ -353,6 +356,14 @@ interface AppContextType {
   sincronizarDPComTarefasGestup: () => { criadas: number; existentes: number; tarefasCriadas: string[] };
   promoverProcessoAdmissaoParaDP: (tarefa: Tarefa) => void;
   zerarDadosDP: () => void;
+
+  // Módulo de Fechamento de Ponto (Pontomais / CLT / Horistas)
+  dpFechamentosPonto: DPFechamentoPonto[];
+  dpFeriados: DPFeriado[];
+  salvarDPFechamentoPonto: (fechamento: DPFechamentoPonto) => void;
+  deleteDPFechamentoPonto: (id: string) => void;
+  addDPFeriado: (feriado: Omit<DPFeriado, 'id'>) => void;
+  deleteDPFeriado: (id: string) => void;
 
   // Sincronização em Nuvem (PostgreSQL)
   syncStatus: CloudSyncStatus;
@@ -786,6 +797,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [dpFuncionarios, setDPFuncionarios] = useState<DPFuncionario[]>(initialDPFuncionarios);
   const [dpControleVencimentos, setDPControleVencimentos] = useState<DPControleVencimento[]>(initialDPControleVencimentos);
   const [dpDiarioBordo, setDPDiarioBordo] = useState<DPDiarioBordo[]>(initialDPDiarioBordo);
+  const [dpFechamentosPonto, setDPFechamentosPonto] = useState<DPFechamentoPonto[]>([]);
+  const [dpFeriados, setDPFeriados] = useState<DPFeriado[]>([]);
 
   // ================= MOTOR DE SINCRONIZAÇÃO EM NUVEM (POSTGRESQL / VERCEL) =================
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('loading');
@@ -921,6 +934,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     persistStateKey('gestup_v2_dp_diario_bordo', dados);
   };
 
+  const saveDPFechamentosPonto = (dados: DPFechamentoPonto[]) => {
+    setDPFechamentosPonto(dados);
+    persistStateKey('gestup_v2_dp_fechamentos_ponto', dados);
+  };
+
+  const saveDPFeriados = (dados: DPFeriado[]) => {
+    setDPFeriados(dados);
+    persistStateKey('gestup_v2_dp_feriados', dados);
+  };
+
   // A TELA PRINCIPAL AGORA É O DASHBOARD (Power BI)
   const [activeModule, setActiveModule] = useState<'operacional' | 'crm' | 'automacoes' | 'configuracoes'>('operacional');
   const [activeTab, setActiveTab] = useState<string>('dashboard');
@@ -986,7 +1009,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     gestup_v2_dp_empresas_config: dpEmpresasConfig,
     gestup_v2_dp_funcionarios: dpFuncionarios,
     gestup_v2_dp_controle_vencimentos: dpControleVencimentos,
-    gestup_v2_dp_diario_bordo: dpDiarioBordo
+    gestup_v2_dp_diario_bordo: dpDiarioBordo,
+    gestup_v2_dp_fechamentos_ponto: dpFechamentosPonto,
+    gestup_v2_dp_feriados: dpFeriados
   });
 
   stateSnapshotRef.current = {
@@ -1008,7 +1033,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     gestup_v2_dp_empresas_config: dpEmpresasConfig,
     gestup_v2_dp_funcionarios: dpFuncionarios,
     gestup_v2_dp_controle_vencimentos: dpControleVencimentos,
-    gestup_v2_dp_diario_bordo: dpDiarioBordo
+    gestup_v2_dp_diario_bordo: dpDiarioBordo,
+    gestup_v2_dp_fechamentos_ponto: dpFechamentosPonto,
+    gestup_v2_dp_feriados: dpFeriados
   };
 
   const applyCloudSnapshot = useCallback((data: Record<string, unknown>) => {
@@ -1093,6 +1120,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (Array.isArray(data.gestup_v2_dp_diario_bordo)) {
       setDPDiarioBordo(data.gestup_v2_dp_diario_bordo as DPDiarioBordo[]);
       safeLocalStorageSet('gestup_v2_dp_diario_bordo', data.gestup_v2_dp_diario_bordo);
+    }
+    if (Array.isArray(data.gestup_v2_dp_fechamentos_ponto)) {
+      setDPFechamentosPonto(data.gestup_v2_dp_fechamentos_ponto as DPFechamentoPonto[]);
+      safeLocalStorageSet('gestup_v2_dp_fechamentos_ponto', data.gestup_v2_dp_fechamentos_ponto);
+    }
+    if (Array.isArray(data.gestup_v2_dp_feriados)) {
+      setDPFeriados(data.gestup_v2_dp_feriados as DPFeriado[]);
+      safeLocalStorageSet('gestup_v2_dp_feriados', data.gestup_v2_dp_feriados);
     }
   }, []);
 
@@ -1734,6 +1769,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             if (Array.isArray(parsed)) setDPDiarioBordo(parsed);
           } catch {}
         }
+      }
+
+      const savedDPFechamentos = localStorage.getItem('gestup_v2_dp_fechamentos_ponto');
+      if (savedDPFechamentos) {
+        try {
+          const parsed = JSON.parse(savedDPFechamentos);
+          if (Array.isArray(parsed)) setDPFechamentosPonto(parsed);
+        } catch {}
+      }
+
+      const savedDPFeriados = localStorage.getItem('gestup_v2_dp_feriados');
+      if (savedDPFeriados) {
+        try {
+          const parsed = JSON.parse(savedDPFeriados);
+          if (Array.isArray(parsed)) setDPFeriados(parsed);
+        } catch {}
       }
     } catch {}
   }, []);
@@ -4810,7 +4861,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : 'Arquivo anexado'
             : 'Sem arquivo'
       },
-      { campo: 'observacoes', label: 'Observações Gerais' }
+      { campo: 'observacoes', label: 'Observações Gerais' },
+      {
+        campo: 'config_ponto',
+        label: 'Configuração de Ponto & VR (CLT)',
+        formatar: val => {
+          const cfg = val as DPConfigPontoFuncionario | undefined;
+          if (!cfg) return 'Padrão do sistema';
+          const jor = cfg.tipo_jornada === 'horista_flexivel' ? 'Horista Flex.' : 'Mensalista Fixa';
+          const vrTxt = cfg.regra_vr?.ativo
+            ? `VR >${Math.floor(cfg.regra_vr.gatilho_minutos / 60)}h${String(cfg.regra_vr.gatilho_minutos % 60).padStart(2, '0')} (${cfg.regra_vr.base_calculo})`
+            : 'Sem VR';
+          return `${jor} • Meta ${Math.floor(cfg.jornada_diaria_minutos / 60)}h${String(cfg.jornada_diaria_minutos % 60).padStart(2, '0')} • Pausa ${cfg.pausa_padrao_minutos}m • ${vrTxt}`;
+        }
+      }
     ];
 
     const candidato: DPFuncionario = { ...anterior, ...updates };
@@ -4821,10 +4885,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const valAnt = anterior[def.campo];
       const valNovo = candidato[def.campo];
 
-      // Normaliza comparação (strings vazias / undefined equivalem; números comparam numericamente)
+      // Normaliza comparação (strings vazias / undefined equivalem; números comparam numericamente; objetos via JSON)
       const iguais =
         def.campo === 'salario_base'
           ? (Number(valAnt) || 0) === (Number(valNovo) || 0)
+          : def.campo === 'config_ponto'
+          ? JSON.stringify(valAnt || null) === JSON.stringify(valNovo || null)
           : String(valAnt ?? '').trim() === String(valNovo ?? '').trim();
 
       if (!iguais) {
@@ -5309,6 +5375,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     persistStateKey('gestup_v2_dp_diario_bordo', []);
   };
 
+  // ================= FECHAMENTO DE PONTO & FERIADOS =================
+  const salvarDPFechamentoPonto = (fechamento: DPFechamentoPonto) => {
+    const existe = dpFechamentosPonto.some(f => f.id === fechamento.id);
+    const agora = new Date().toISOString();
+    const registro: DPFechamentoPonto = {
+      ...fechamento,
+      updated_at: agora,
+      created_at: fechamento.created_at || agora
+    };
+    const atualizado = existe
+      ? dpFechamentosPonto.map(f => (f.id === registro.id ? registro : f))
+      : [registro, ...dpFechamentosPonto];
+    saveDPFechamentosPonto(atualizado);
+  };
+
+  const deleteDPFechamentoPonto = (id: string) => {
+    saveDPFechamentosPonto(dpFechamentosPonto.filter(f => f.id !== id));
+  };
+
+  const addDPFeriado = (feriado: Omit<DPFeriado, 'id'>) => {
+    const novo: DPFeriado = {
+      ...feriado,
+      id: `fer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    };
+    saveDPFeriados([...dpFeriados, novo]);
+  };
+
+  const deleteDPFeriado = (id: string) => {
+    saveDPFeriados(dpFeriados.filter(f => f.id !== id));
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -5466,6 +5563,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         sincronizarDPComTarefasGestup,
         promoverProcessoAdmissaoParaDP,
         zerarDadosDP,
+        dpFechamentosPonto,
+        dpFeriados,
+        salvarDPFechamentoPonto,
+        deleteDPFechamentoPonto,
+        addDPFeriado,
+        deleteDPFeriado,
         syncStatus,
         cloudConfigured,
         lastSyncAt,

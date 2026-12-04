@@ -799,6 +799,7 @@ export interface DPFuncionario {
   ficha_registro_pdf_url?: string;
   ficha_registro_pdf_nome?: string;
   observacoes?: string;
+  config_ponto?: DPConfigPontoFuncionario;
   historico_alteracoes?: DPHistoricoAlteracaoFuncionario[];
   created_at?: string;
 }
@@ -887,4 +888,181 @@ export interface DPDiarioBordo {
   registrado_por_usuario: string;
   created_at: string;
 }
+
+// ================= MÓDULO DE FECHAMENTO DE PONTO (PONTOMAIS / CLT / HORISTAS) =================
+
+export type DPTipoJornadaPonto = 'horista_flexivel' | 'mensalista_fixa';
+export type DPBaseCalculoVR = 'bruto' | 'liquido';
+export type DPStatusFechamentoPonto = 'Rascunho' | 'Em Conferência' | 'Fechado';
+
+export interface DPRegraVR {
+  ativo: boolean;
+  gatilho_minutos: number; // Ex: 360 (06:00) - regra estrita: > gatilho_minutos gera 1 VR
+  base_calculo: DPBaseCalculoVR; // 'bruto' (Saída - Entrada) ou 'liquido' (Bruto - Pausa)
+  aplicar_tolerancia_clt_vr: boolean; // Se true, excesso <= 10 min não dispara VR
+  valor_unitario: number; // R$ por VR
+}
+
+export interface DPRegraHE {
+  percentual_he_1: number; // Padrão: 50
+  percentual_he_2: number; // Padrão: 100
+  limite_diario_he_1_minutos?: number; // Ex: 120 min em HE 50% antes de virar HE 100% (CCT)
+  domingo_he_100: boolean;
+  feriado_he_100: boolean;
+}
+
+export interface DPRegraAdicionalNoturno {
+  ativo: boolean;
+  percentual: number; // Padrão: 20
+  inicio_minutos: number; // Padrão: 1320 (22:00)
+  fim_minutos: number; // Padrão: 300 (05:00)
+  reducao_hora_noturna: boolean; // 52m30s (fator 60 / 52.5 = 8 / 7)
+  prorrogacao_pos_05h: boolean; // Súmula 60, II, TST
+}
+
+export interface DPConfigPontoFuncionario {
+  tipo_jornada: DPTipoJornadaPonto;
+  tipo_remuneracao: 'mensal' | 'horista';
+  valor_hora?: number; // Opcional; se omitido usa salario_base / divisor_mensal
+  divisor_mensal: number; // Ex: 220, 180, 150
+  jornada_diaria_minutos: number; // Ex: 355 (05:55), 360 (06:00), 480 (08:00)
+  pausa_padrao_minutos: number; // Ex: 15 min
+  descontar_pausa_sem_batida: boolean;
+  jornada_minima_para_pausa_minutos: number; // Ex: 240 (4h)
+  tolerancia_clt_ativa: boolean; // Art. 58 §1º CLT (5 min/batida, máx 10 min/dia)
+  horario_habitual_entrada?: string; // Ex: '10:00' (para alerta de horário combinado)
+  horario_habitual_saida?: string; // Ex: '15:55'
+  regra_vr: DPRegraVR;
+  regra_he: DPRegraHE;
+  adicional_noturno: DPRegraAdicionalNoturno;
+}
+
+export interface DPFeriado {
+  id: string;
+  data: string; // YYYY-MM-DD
+  nome: string;
+  abrangencia: 'Nacional' | 'Estadual' | 'Municipal' | 'CCT';
+  empresa_id?: string; // Se ausente, aplica a todas as empresas
+  fator_he?: number; // Padrão 100
+}
+
+export interface PontoValoresPontomais {
+  intervalo_min: number;
+  faltantes_min: number;
+  normais_min: number;
+  he_50_min: number;
+  he_100_min: number;
+  noturno_min: number;
+}
+
+export interface PontoAlertaDia {
+  id: string;
+  nivel: 'critico' | 'atencao';
+  codigo:
+    | 'BATIDA_IMPAR'
+    | 'INTERJORNADA_CURTA'
+    | 'JORNADA_ACIMA_10H'
+    | 'CASO_LIMITE_VR'
+    | 'HORARIO_COMBINADO'
+    | 'FERIADO_TRABALHADO'
+    | 'DIVERGENCIA_PONTOMAIS';
+  titulo: string;
+  detalhe: string;
+}
+
+export interface PontoAjusteManual {
+  batidas_editadas?: string[]; // Lista ordenada de HH:MM
+  horario_combinado_sem_falta?: boolean;
+  forcar_vr?: 'padrao' | 'pagar' | 'nao_pagar';
+  desconsiderar_dia?: boolean;
+  justificativa: string;
+  alterado_por: string;
+  data_hora: string;
+}
+
+export interface PontoDiaImportado {
+  data: string; // YYYY-MM-DD
+  dia_semana?: string;
+  batidas_originais: string[]; // HH:MM em ordem cronológica
+  intervalo_informado_min?: number;
+  pontomais_original: PontoValoresPontomais;
+  observacao_planilha?: string;
+  ajuste_manual?: PontoAjusteManual;
+}
+
+export interface PontoDiaApurado {
+  data: string; // YYYY-MM-DD
+  eh_domingo: boolean;
+  eh_feriado: boolean;
+  feriado_nome?: string;
+  batidas_efetivas: string[];
+  batida_impar: boolean;
+  tempo_bruto_min: number;
+  pausa_descontada_min: number;
+  origem_pausa: 'batida' | 'planilha' | 'automatica' | 'nenhuma';
+  tempo_liquido_min: number;
+  horas_normais_min: number;
+  he_50_min: number;
+  he_100_min: number;
+  faltas_min: number;
+  adicional_noturno_min: number; // Em minutos computados (com redução 52m30s se ativa)
+  adicional_noturno_relogio_min: number; // Em minutos reais de relógio
+  vr_devido: boolean;
+  vr_motivo: string;
+  interjornada_anterior_min?: number;
+  divergencia_pontomais: boolean;
+  resumo_divergencia?: string;
+  alertas: PontoAlertaDia[];
+}
+
+export interface PontoResumoFinanceiro {
+  valor_hora_base: number;
+  total_bruto_min: number;
+  total_liquido_min: number;
+  total_normais_min: number;
+  total_he_50_min: number;
+  total_he_100_min: number;
+  total_noturno_min: number;
+  total_faltas_min: number;
+  total_dias_trabalhados: number;
+  total_vrs: number;
+  valor_normais: number;
+  valor_he_50: number;
+  valor_he_100: number;
+  valor_noturno: number;
+  valor_desconto_faltas: number;
+  valor_vr_total: number;
+  valor_total_estimado: number;
+  qtd_alertas_criticos: number;
+  qtd_alertas_atencao: number;
+  qtd_divergencias_pontomais: number;
+}
+
+export interface PontoApuracaoFuncionario {
+  id: string;
+  funcionario_id: string;
+  funcionario_nome: string;
+  nome_planilha_pontomais?: string;
+  config_aplicada: DPConfigPontoFuncionario;
+  dias_importados: PontoDiaImportado[];
+  dias_apurados: PontoDiaApurado[];
+  resumo: PontoResumoFinanceiro;
+}
+
+export interface DPFechamentoPonto {
+  id: string;
+  empresa_id: string;
+  empresa_nome: string;
+  competencia: string; // MM/AAAA
+  periodo_inicio?: string;
+  periodo_fim?: string;
+  status: DPStatusFechamentoPonto;
+  arquivo_origem_nome?: string;
+  apuracoes: PontoApuracaoFuncionario[];
+  created_at: string;
+  updated_at: string;
+  fechado_por?: string;
+  fechado_em?: string;
+}
+
 

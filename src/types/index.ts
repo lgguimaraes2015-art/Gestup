@@ -1103,5 +1103,20 @@ export interface AutomacaoFilaGuia {
   tarefa_status?: StatusTarefa | null;
 }
 
+export interface AutomacaoEmailTemplate {
+  id: string;
+  tipo_imposto: string; // Ex: 'Simples Nacional', 'INSS', 'FGTS', 'Padrão'
+  assunto: string;
+  corpo_texto: string;
+  usar_assinatura_padrao: boolean;
+  assinatura_personalizada?: string;
+}
+
+export interface AutomacaoTemplatesEmailConfig {
+  assinatura_padrao: string;
+  templates: AutomacaoEmailTemplate[];
+  updated_at?: string;
+}
+
 
 

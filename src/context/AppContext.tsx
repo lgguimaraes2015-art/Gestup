@@ -51,8 +51,13 @@ import {
   DPAnexoOcorrencia,
   DPFechamentoPonto,
   DPFeriado,
-  DPConfigPontoFuncionario
+  DPConfigPontoFuncionario,
+  AutomacaoTemplatesEmailConfig
 } from '@/types';
+import {
+  DEFAULT_AUTOMACAO_TEMPLATES_EMAIL,
+  normalizarConfigTemplatesEmail
+} from '@/lib/automacao/emailTemplates';
 import {
   initialClientes,
   initialColaboradores,
@@ -364,6 +369,13 @@ interface AppContextType {
   deleteDPFechamentoPonto: (id: string) => void;
   addDPFeriado: (feriado: Omit<DPFeriado, 'id'>) => void;
   deleteDPFeriado: (id: string) => void;
+
+  // Automação de Envios (Modelos de E-mail & Assinatura) e Atualização Segura de Clientes em Lote
+  automacaoTemplatesEmail: AutomacaoTemplatesEmailConfig;
+  saveAutomacaoTemplatesEmail: (config: AutomacaoTemplatesEmailConfig) => void;
+  atualizarClientesEmLote: (
+    alteracoes: { id: string; updates: Partial<Cliente>; motivoAlteracao: string }[]
+  ) => number;
 
   // Sincronização em Nuvem (PostgreSQL)
   syncStatus: CloudSyncStatus;
@@ -799,6 +811,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [dpDiarioBordo, setDPDiarioBordo] = useState<DPDiarioBordo[]>(initialDPDiarioBordo);
   const [dpFechamentosPonto, setDPFechamentosPonto] = useState<DPFechamentoPonto[]>([]);
   const [dpFeriados, setDPFeriados] = useState<DPFeriado[]>([]);
+  const [automacaoTemplatesEmail, setAutomacaoTemplatesEmail] = useState<AutomacaoTemplatesEmailConfig>(
+    () => normalizarConfigTemplatesEmail(DEFAULT_AUTOMACAO_TEMPLATES_EMAIL)
+  );
 
   // ================= MOTOR DE SINCRONIZAÇÃO EM NUVEM (POSTGRESQL / VERCEL) =================
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('loading');
@@ -944,6 +959,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     persistStateKey('gestup_v2_dp_feriados', dados);
   };
 
+  const saveAutomacaoTemplatesEmail = (config: AutomacaoTemplatesEmailConfig) => {
+    const normalizado: AutomacaoTemplatesEmailConfig = {
+      ...normalizarConfigTemplatesEmail(config),
+      updated_at: new Date().toISOString()
+    };
+    setAutomacaoTemplatesEmail(normalizado);
+    persistStateKey('gestup_v2_automacao_templates_email', normalizado);
+  };
+
   // A TELA PRINCIPAL AGORA É O DASHBOARD (Power BI)
   const [activeModule, setActiveModule] = useState<'operacional' | 'crm' | 'automacoes' | 'configuracoes'>('operacional');
   const [activeTab, setActiveTab] = useState<string>('dashboard');
@@ -1026,7 +1050,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     gestup_v2_dp_controle_vencimentos: dpControleVencimentos,
     gestup_v2_dp_diario_bordo: dpDiarioBordo,
     gestup_v2_dp_fechamentos_ponto: dpFechamentosPonto,
-    gestup_v2_dp_feriados: dpFeriados
+    gestup_v2_dp_feriados: dpFeriados,
+    gestup_v2_automacao_templates_email: automacaoTemplatesEmail
   });
 
   stateSnapshotRef.current = {
@@ -1050,7 +1075,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     gestup_v2_dp_controle_vencimentos: dpControleVencimentos,
     gestup_v2_dp_diario_bordo: dpDiarioBordo,
     gestup_v2_dp_fechamentos_ponto: dpFechamentosPonto,
-    gestup_v2_dp_feriados: dpFeriados
+    gestup_v2_dp_feriados: dpFeriados,
+    gestup_v2_automacao_templates_email: automacaoTemplatesEmail
   };
 
   const applyCloudSnapshot = useCallback((data: Record<string, unknown>) => {
@@ -1143,6 +1169,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (Array.isArray(data.gestup_v2_dp_feriados)) {
       setDPFeriados(data.gestup_v2_dp_feriados as DPFeriado[]);
       safeLocalStorageSet('gestup_v2_dp_feriados', data.gestup_v2_dp_feriados);
+    }
+    if (data.gestup_v2_automacao_templates_email && typeof data.gestup_v2_automacao_templates_email === 'object') {
+      const cfg = normalizarConfigTemplatesEmail(
+        data.gestup_v2_automacao_templates_email as Partial<AutomacaoTemplatesEmailConfig>
+      );
+      setAutomacaoTemplatesEmail(cfg);
+      safeLocalStorageSet('gestup_v2_automacao_templates_email', cfg);
     }
   }, []);
 
@@ -1802,6 +1835,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         try {
           const parsed = JSON.parse(savedDPFeriados);
           if (Array.isArray(parsed)) setDPFeriados(parsed);
+        } catch {}
+      }
+
+      const savedEmailTemplates = localStorage.getItem('gestup_v2_automacao_templates_email');
+      if (savedEmailTemplates) {
+        try {
+          const parsed = JSON.parse(savedEmailTemplates);
+          if (parsed && typeof parsed === 'object') {
+            setAutomacaoTemplatesEmail(normalizarConfigTemplatesEmail(parsed));
+          }
         } catch {}
       }
     } catch {}
@@ -2945,6 +2988,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
       saveHonorarios([novoHon, ...honorarios]);
     }
+  };
+
+  const atualizarClientesEmLote = (
+    alteracoes: { id: string; updates: Partial<Cliente>; motivoAlteracao: string }[]
+  ): number => {
+    if (!alteracoes || alteracoes.length === 0) return 0;
+
+    const agora =
+      new Date().toLocaleDateString('pt-BR') +
+      ' ' +
+      new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const mapa = new Map(alteracoes.map(a => [a.id, a]));
+    let totalAtualizados = 0;
+
+    const updated = clientes.map((c, idx) => {
+      const item = mapa.get(c.id);
+      if (!item) return c;
+      totalAtualizados++;
+
+      const novoHistorico = [...(c.historico_alteracoes || [])];
+      novoHistorico.unshift({
+        id: `hist-lote-${Date.now()}-${idx}`,
+        data: agora,
+        autor: 'Importação Excel (fin.up)',
+        tipo: 'Edição',
+        descricao: item.motivoAlteracao
+      });
+
+      return {
+        ...c,
+        ...item.updates,
+        historico_alteracoes: novoHistorico
+      };
+    });
+
+    if (totalAtualizados > 0) {
+      saveClientes(updated);
+    }
+    return totalAtualizados;
   };
 
   const updateCliente = (id: string, updates: Partial<Cliente>, motivoAlteracao?: string) => {
@@ -5587,6 +5669,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         deleteDPFechamentoPonto,
         addDPFeriado,
         deleteDPFeriado,
+        automacaoTemplatesEmail,
+        saveAutomacaoTemplatesEmail,
+        atualizarClientesEmLote,
         syncStatus,
         cloudConfigured,
         lastSyncAt,

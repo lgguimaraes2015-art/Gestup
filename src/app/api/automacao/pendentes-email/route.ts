@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ensureGestupSchema, getDbPool, isDatabaseConfigured } from '@/lib/db';
 import { exigirAutomacaoSecret } from '@/lib/automacao/auth';
-import { lerClientesDoBanco } from '@/lib/automacao/stateRepo';
+import {
+  lerClientesDoBanco,
+  lerTemplatesEmailDoBanco
+} from '@/lib/automacao/stateRepo';
+import { renderizarEmailGuia } from '@/lib/automacao/emailTemplates';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -29,36 +33,56 @@ export async function GET(req: NextRequest) {
     const client = await pool.connect();
 
     try {
-      const [rowsRes, clientes] = await Promise.all([
+      const [rowsRes, clientes, templatesConfig] = await Promise.all([
         client.query(
           `SELECT * FROM automacao_fila_guias
            WHERE status = 'aprovado_email'
            ORDER BY created_at ASC
            LIMIT 100`
         ),
-        lerClientesDoBanco(client)
+        lerClientesDoBanco(client),
+        lerTemplatesEmailDoBanco(client)
       ]);
 
       const mapaClientes = new Map(clientes.map(c => [c.id, c]));
 
       const pendentes = rowsRes.rows.map(row => {
         const cli = row.cliente_id ? mapaClientes.get(row.cliente_id) : undefined;
+        const clienteNome = cli?.nome || row.pasta_cliente_nome || 'Cliente';
+        const tipoImposto = row.tipo_imposto || 'Guia Fiscal';
+        const competencia = row.competencia || 'atual';
+        const nomeArquivo = row.nome_arquivo || 'Guia.pdf';
+        const driveUrl = row.drive_file_url || '';
+
+        const renderizado = renderizarEmailGuia(templatesConfig, {
+          cliente: clienteNome,
+          imposto: tipoImposto,
+          competencia,
+          arquivo: nomeArquivo,
+          link_drive: driveUrl
+        });
+
         return {
           id: row.id,
           drive_file_id: row.drive_file_id,
-          drive_file_url: row.drive_file_url,
-          nome_arquivo: row.nome_arquivo,
+          drive_file_url: driveUrl,
+          nome_arquivo: nomeArquivo,
           caminho_pasta: row.caminho_pasta,
           pasta_cliente_nome: row.pasta_cliente_nome,
           cliente_id: row.cliente_id,
-          cliente_nome: cli?.nome || row.pasta_cliente_nome,
+          cliente_nome: clienteNome,
           cliente_email: cli?.email || null,
           cliente_whatsapp: cli?.whatsapp || cli?.telefone || null,
-          tipo_imposto: row.tipo_imposto,
-          competencia: row.competencia,
+          tipo_imposto: tipoImposto,
+          competencia,
           tarefa_id: row.tarefa_id,
           status: row.status,
-          created_at: row.created_at
+          created_at: row.created_at,
+          // Conteúdo renderizado pelo motor de templates do GestUp (pronto para GmailApp.sendEmail)
+          template_usado: renderizado.template_usado,
+          email_assunto: renderizado.email_assunto,
+          email_corpo_texto: renderizado.email_corpo_texto,
+          email_corpo_html: renderizado.email_corpo_html
         };
       });
 

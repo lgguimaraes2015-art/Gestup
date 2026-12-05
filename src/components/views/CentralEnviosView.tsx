@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import { AutomacaoFilaGuia } from '@/types';
 import { montarLinkWhatsAppGuia } from '@/lib/automacao/guiasHelpers';
+import { EmailTemplatesEditor } from '@/components/automacao/EmailTemplatesEditor';
 import {
   AlertCircle,
   AlertTriangle,
@@ -99,8 +100,9 @@ export function CentralEnviosView() {
     limposIds: string[];
   } | null>(null);
 
-  // Painel de documentação dos endpoints Apps Script
+  // Painel de documentação dos endpoints Apps Script + Sub-aba ativa
   const [mostrarGuiaIntegracao, setMostrarGuiaIntegracao] = useState<boolean>(false);
+  const [abaCentral, setAbaCentral] = useState<'fila' | 'modelos'>('fila');
 
   // Toast
   const [toast, setToast] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
@@ -382,6 +384,19 @@ export function CentralEnviosView() {
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
             <button
               type="button"
+              onClick={() => setAbaCentral(prev => (prev === 'modelos' ? 'fila' : 'modelos'))}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-bold transition-all ${
+                abaCentral === 'modelos'
+                  ? 'bg-white text-slate-900 border-white shadow-sm'
+                  : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
+              }`}
+            >
+              <Mail className={`w-4 h-4 ${abaCentral === 'modelos' ? 'text-brand-blue' : 'text-emerald-300'}`} />
+              <span>Modelos de E-mail &amp; Assinatura</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMostrarGuiaIntegracao(prev => !prev)}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold transition-all"
             >
@@ -400,6 +415,44 @@ export function CentralEnviosView() {
             </button>
           </div>
         </div>
+      </div>
+
+      {/* SUB-ABAS DA CENTRAL DE ENVIOS */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-1.5 shadow-subtle flex items-center gap-1.5 overflow-x-auto">
+        <button
+          type="button"
+          onClick={() => setAbaCentral('fila')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+            abaCentral === 'fila'
+              ? 'bg-brand-blue text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Send className="w-3.5 h-3.5" />
+          <span>Fila de Envios (Drive)</span>
+          {resumo.pendentes_aprovacao > 0 && (
+            <span
+              className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold ${
+                abaCentral === 'fila' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {resumo.pendentes_aprovacao}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setAbaCentral('modelos')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+            abaCentral === 'modelos'
+              ? 'bg-brand-blue text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Mail className="w-3.5 h-3.5" />
+          <span>Modelos de E-mail &amp; Assinatura</span>
+        </button>
       </div>
 
       {/* PAINEL DE ENDPOINTS (GOOGLE APPS SCRIPT) */}
@@ -471,6 +524,14 @@ export function CentralEnviosView() {
         </div>
       )}
 
+      {/* ABA MODELOS DE E-MAIL & ASSINATURA */}
+      {abaCentral === 'modelos' && (
+        <EmailTemplatesEditor onSalvoToast={(msg) => mostrarToast(msg, 'ok')} />
+      )}
+
+      {/* ABA FILA DE ENVIOS (DRIVE) */}
+      {abaCentral === 'fila' && (
+        <>
       {/* AVISO SE BANCO NÃO CONFIGURADO LOCALMENTE */}
       {!dbConfigured && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-3 text-xs text-amber-900">
@@ -929,6 +990,8 @@ export function CentralEnviosView() {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* MODAL DE CONFIRMAÇÃO MANUAL PARA ITENS COM DIVERGÊNCIA */}
       {modalDivergencia && (

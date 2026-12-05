@@ -26,8 +26,8 @@ var AUTOMACAO_SECRET_KEY = 'COLOQUE_SUA_CHAVE_SECRETA_AQUI';
 var PASTA_RAIZ_CLIENTES = '01 - CLIENTES';
 var SUBPASTAS_IMPOSTO_ACEITAS = ['IMPOSTO', 'IMPOSTOS'];
 
-// Janela de varredura (em minutos) para arquivos modificados recentemente
-var JANELA_MINUTOS_BUSCA = 30;
+// Janela de varredura (em minutos) para arquivos modificados recentemente (1500 min = ~25 horas)
+var JANELA_MINUTOS_BUSCA = 1500;
 
 // Personalização do e-mail enviado aos clientes
 // Defina o alias/e-mail remetente configurado no Gmail (Configurações -> Contas e importação -> Enviar e-mail como)
@@ -234,7 +234,9 @@ function dispararEmailsAprovados() {
         var competencia = item.competencia || 'atual';
         var linkDrive = item.drive_file_url || driveFile.getUrl();
 
-        var assunto =
+        // Prioriza os templates personalizados e assinatura já renderizados pela API do GestUp
+        // (mantém o modelo interno apenas como fallback caso venha vazio)
+        var assuntoFallback =
           'Guia ' +
           tipoImposto +
           ' - Ref. ' +
@@ -245,7 +247,7 @@ function dispararEmailsAprovados() {
           REMETENTE_NOME +
           ')';
 
-        var corpoTexto = [
+        var corpoTextoFallback = [
           'Olá, ' + clienteNome + '!',
           '',
           'Segue em anexo a guia de ' + tipoImposto + ' referente à competência ' + competencia + ', já apurada pela equipe da ' + REMETENTE_NOME + '.',
@@ -259,7 +261,7 @@ function dispararEmailsAprovados() {
           REMETENTE_NOME
         ].join('\n');
 
-        var corpoHtml =
+        var corpoHtmlFallback =
           '<div style="font-family: Arial, Helvetica, sans-serif; color: #0f172a; max-width: 600px; line-height: 1.6;">' +
           '<div style="background: #0f172a; color: #ffffff; padding: 18px 24px; border-radius: 12px 12px 0 0;">' +
           '<strong style="font-size: 16px;">' + escapeHtml_(REMETENTE_NOME) + '</strong>' +
@@ -278,6 +280,19 @@ function dispararEmailsAprovados() {
           '<p style="margin-top: 18px; font-size: 13px;">Atenciosamente,<br/><strong>' + escapeHtml_(REMETENTE_NOME) + '</strong></p>' +
           '</div>' +
           '</div>';
+
+        var assunto =
+          item.email_assunto && String(item.email_assunto).trim()
+            ? String(item.email_assunto).trim()
+            : assuntoFallback;
+        var corpoTexto =
+          item.email_corpo_texto && String(item.email_corpo_texto).trim()
+            ? String(item.email_corpo_texto)
+            : corpoTextoFallback;
+        var corpoHtml =
+          item.email_corpo_html && String(item.email_corpo_html).trim()
+            ? String(item.email_corpo_html)
+            : corpoHtmlFallback;
 
         var opcoesGmail = {
           name: REMETENTE_NOME,
@@ -601,4 +616,26 @@ function limparCacheAntigo_(props) {
       }
     }
   }
+}
+
+/**
+ * Agenda uma execução única de `dispararEmailsAprovados` daqui a 10 minutos
+ * (evita acumular múltiplos acionadores simultâneos para a mesma função).
+ */
+function agendarDisparoEm10Minutos_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (
+      triggers[i].getHandlerFunction() === 'dispararEmailsAprovados' &&
+      triggers[i].getEventType() === ScriptApp.EventType.CLOCK
+    ) {
+      return;
+    }
+  }
+
+  ScriptApp.newTrigger('dispararEmailsAprovados')
+    .timeBased()
+    .after(10 * 60 * 1000)
+    .create();
+  Logger.log('[agendarDisparoEm10Minutos_] Disparo agendado para daqui a 10 minutos.');
 }

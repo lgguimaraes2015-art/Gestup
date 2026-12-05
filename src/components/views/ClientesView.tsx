@@ -43,8 +43,16 @@ import {
   Paperclip,
   CheckSquare,
   Folder,
-  Sparkles
+  Sparkles,
+  FileSpreadsheet,
+  AlertTriangle,
+  ArrowRight
 } from 'lucide-react';
+import {
+  analisarImportacaoClientesExcel,
+  exportarClientesConferenciaExcel,
+  ResultadoAnaliseImportacaoClientes
+} from '@/lib/clientes/excelClientes';
 
 const formatarTamanhoBytes = (bytes: number): string => {
   if (bytes === 0) return '0 B';
@@ -61,6 +69,7 @@ export function ClientesView() {
     declaracoes,
     addCliente,
     updateCliente,
+    atualizarClientesEmLote,
     alternarStatusCliente,
     vincularDeclaracaoCliente,
     desvincularDeclaracaoCliente,
@@ -87,6 +96,9 @@ export function ClientesView() {
   const [modalNovoCliente, setModalNovoCliente] = useState(false);
   const [modalEditarCliente, setModalEditarCliente] = useState<Cliente | null>(null);
   const [modalHistoricoCliente, setModalHistoricoCliente] = useState<Cliente | null>(null);
+  const [previewImportacaoExcel, setPreviewImportacaoExcel] =
+    useState<ResultadoAnaliseImportacaoClientes | null>(null);
+  const excelImportInputRef = useRef<HTMLInputElement | null>(null);
 
   // Cliente atualmente sendo editado sincronizado em tempo real com o contexto
   const clienteEditando = modalEditarCliente
@@ -251,6 +263,44 @@ export function ClientesView() {
     limparFormulario();
     setToastMsg(`✅ Cliente atualizado: Honorário de R$ ${honorario.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} sincronizado no Financeiro em tempo real!`);
     setTimeout(() => setToastMsg(null), 4000);
+  };
+
+  const handleExportarConferenciaExcel = () => {
+    exportarClientesConferenciaExcel(clientes);
+    setToastMsg(`📊 Planilha de conferência com ${clientes.length} clientes exportada (.xlsx)!`);
+    setTimeout(() => setToastMsg(null), 4000);
+  };
+
+  const handleUploadImportacaoExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const buffer = await file.arrayBuffer();
+    const resultado = analisarImportacaoClientesExcel(buffer, clientes);
+    if (!resultado.sucesso) {
+      setToastMsg(`⚠️ ${resultado.erro || 'Erro ao analisar planilha Excel.'}`);
+      setTimeout(() => setToastMsg(null), 5000);
+      return;
+    }
+
+    setPreviewImportacaoExcel(resultado);
+  };
+
+  const handleConfirmarImportacaoExcel = () => {
+    if (!previewImportacaoExcel || previewImportacaoExcel.alteracoes.length === 0) return;
+    const total = atualizarClientesEmLote(
+      previewImportacaoExcel.alteracoes.map(a => ({
+        id: a.id,
+        updates: a.updates,
+        motivoAlteracao: a.motivoResumo
+      }))
+    );
+    setPreviewImportacaoExcel(null);
+    setToastMsg(
+      `✅ ${total} cliente(s) atualizado(s) com segurança! Todos os honorários, obrigações e documentos foram preservados.`
+    );
+    setTimeout(() => setToastMsg(null), 5000);
   };
 
   const limparFormulario = () => {
@@ -559,6 +609,34 @@ export function ClientesView() {
             <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
             <span>Lançar até Jan/2027</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleExportarConferenciaExcel}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-semibold shadow-2xs transition-all"
+            title="Exporta planilha .xlsx com ID único para conferência e atualização segura em lote"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-brand-blue" />
+            <span>Exportar Conferência (.xlsx)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => excelImportInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-brand-blue border border-blue-200 text-xs font-semibold shadow-2xs transition-all"
+            title="Importa planilha .xlsx atualizando somente campos preenchidos via ID, com pré-visualização antes de salvar"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Importar Atualização (.xlsx)</span>
+          </button>
+          <input
+            ref={excelImportInputRef}
+            type="file"
+            accept=".xlsx,.xls"
+            className="hidden"
+            data-testid="clientes-excel-import-input"
+            onChange={handleUploadImportacaoExcel}
+          />
 
           <button
             onClick={() => {
@@ -1705,6 +1783,192 @@ export function ClientesView() {
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7. MODAL DE PRÉ-VISUALIZAÇÃO (DIFF ANTES -> DEPOIS) DA IMPORTAÇÃO SEGURA POR ID (.XLSX) */}
+      {previewImportacaoExcel && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewImportacaoExcel(null)}
+        >
+          <div
+            className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Cabeçalho */}
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-brand-blue/25 border border-brand-blue/40 text-sky-300 flex items-center justify-center">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold">
+                    Pré-visualização da Atualização Segura em Lote (.xlsx)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Vínculo estrito por ID • Revise cada mudança Antes → Depois antes de salvar
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewImportacaoExcel(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Corpo */}
+            <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-4 text-xs">
+              {/* Resumo quantitativo */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                  <p className="text-[10px] font-bold uppercase text-emerald-700">Clientes com Alteração</p>
+                  <p className="text-xl font-extrabold text-emerald-900 mt-0.5">
+                    {previewImportacaoExcel.alteracoes.length}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <p className="text-[10px] font-bold uppercase text-slate-500">Sem Alteração</p>
+                  <p className="text-xl font-extrabold text-slate-800 mt-0.5">
+                    {previewImportacaoExcel.totalSemAlteracao}
+                  </p>
+                </div>
+                <div
+                  className={`p-3.5 rounded-2xl border ${
+                    previewImportacaoExcel.idsIgnorados.length > 0
+                      ? 'bg-amber-50 border-amber-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <p
+                    className={`text-[10px] font-bold uppercase ${
+                      previewImportacaoExcel.idsIgnorados.length > 0 ? 'text-amber-800' : 'text-slate-500'
+                    }`}
+                  >
+                    IDs Não Encontrados (Ignorados)
+                  </p>
+                  <p
+                    className={`text-xl font-extrabold mt-0.5 ${
+                      previewImportacaoExcel.idsIgnorados.length > 0 ? 'text-amber-900' : 'text-slate-800'
+                    }`}
+                  >
+                    {previewImportacaoExcel.idsIgnorados.length}
+                  </p>
+                </div>
+              </div>
+
+              {/* Alerta de IDs ignorados */}
+              {previewImportacaoExcel.idsIgnorados.length > 0 && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+                  <div className="flex items-center gap-2 text-amber-900 font-extrabold">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      {previewImportacaoExcel.idsIgnorados.length} linha(s) ignorada(s) porque o ID não existe no GestUp (nenhum cliente fantasma será criado):
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {previewImportacaoExcel.idsIgnorados.slice(0, 12).map((ig, i) => (
+                      <span
+                        key={i}
+                        className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[11px] font-mono text-amber-900"
+                      >
+                        Linha {ig.linha}: id={ig.id} ({ig.nomePlanilha})
+                      </span>
+                    ))}
+                    {previewImportacaoExcel.idsIgnorados.length > 12 && (
+                      <span className="text-[11px] font-bold text-amber-800">
+                        +{previewImportacaoExcel.idsIgnorados.length - 12} mais...
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Garantia de merge seguro */}
+              <div className="p-3 rounded-2xl bg-blue-50/70 border border-blue-200 flex items-center gap-2 text-[11px] text-blue-950">
+                <ShieldCheck className="w-4 h-4 text-brand-blue shrink-0" />
+                <span>
+                  <strong>Merge 100% Seguro:</strong> honorário mensal, regime tributário, obrigações, tarefas, documentos legais e acesso ao portal permanecem intactos e toda alteração é gravada no Histórico.
+                </span>
+              </div>
+
+              {/* Lista de Diffs */}
+              {previewImportacaoExcel.alteracoes.length === 0 ? (
+                <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-2xl bg-slate-50/60">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                  <p className="text-sm font-bold text-slate-800">
+                    Nenhuma alteração detectada nos clientes existentes
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Todos os campos preenchidos na planilha já coincidem com os dados atuais do GestUp.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {previewImportacaoExcel.alteracoes.map(alt => (
+                    <div
+                      key={alt.id}
+                      className="rounded-2xl border border-slate-200 overflow-hidden bg-white"
+                    >
+                      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-extrabold text-slate-900">{alt.clienteAtual.nome}</span>
+                          <span className="ml-2 text-[10px] font-mono text-slate-400">ID: {alt.id}</span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-brand-blue-light text-brand-blue text-[10px] font-extrabold">
+                          {alt.diffs.length} {alt.diffs.length === 1 ? 'campo' : 'campos'}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {alt.diffs.map(d => (
+                          <div
+                            key={d.campo}
+                            className="px-4 py-2.5 grid grid-cols-1 sm:grid-cols-12 items-center gap-2"
+                          >
+                            <div className="sm:col-span-3 font-bold text-slate-700">{d.label}</div>
+                            <div className="sm:col-span-4 px-2.5 py-1 rounded-lg bg-red-50 text-red-700 line-through font-mono text-[11px] break-all">
+                              {d.antes}
+                            </div>
+                            <div className="hidden sm:flex sm:col-span-1 justify-center text-slate-400">
+                              <ArrowRight className="w-4 h-4" />
+                            </div>
+                            <div className="sm:col-span-4 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-bold font-mono text-[11px] break-all">
+                              {d.depois}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Rodapé */}
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPreviewImportacaoExcel(null)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={previewImportacaoExcel.alteracoes.length === 0}
+                onClick={handleConfirmarImportacaoExcel}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-brand-blue hover:bg-brand-blue-hover text-white text-xs font-bold shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  Confirmar Atualização ({previewImportacaoExcel.alteracoes.length})
+                </span>
+              </button>
             </div>
           </div>
         </div>

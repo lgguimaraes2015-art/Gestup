@@ -1,11 +1,13 @@
 import { PoolClient } from 'pg';
 import {
+  AutomacaoTemplatesEmailConfig,
   Cliente,
   DPFechamentoPonto,
   DPFeriado,
   DPFuncionario,
   Tarefa
 } from '@/types';
+import { normalizarConfigTemplatesEmail } from './emailTemplates';
 
 /**
  * Lê a lista de clientes (`gestup_v2_clientes`) diretamente do `gestup_state` no PostgreSQL.
@@ -126,4 +128,18 @@ export async function salvarDPFechamentosPontoNoBanco(
          LIMIT 25
        )`
   );
+}
+
+/**
+ * Lê os templates de e-mail e assinatura (`gestup_v2_automacao_templates_email`) do `gestup_state`,
+ * aplicando o fallback padrão se ainda não houver customização salva.
+ */
+export async function lerTemplatesEmailDoBanco(
+  client: PoolClient
+): Promise<AutomacaoTemplatesEmailConfig> {
+  const res = await client.query<{ value: unknown }>(
+    `SELECT value FROM gestup_state WHERE key = 'gestup_v2_automacao_templates_email'`
+  );
+  const val = res.rows[0]?.value as Partial<AutomacaoTemplatesEmailConfig> | undefined;
+  return normalizarConfigTemplatesEmail(val);
 }

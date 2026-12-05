@@ -69,7 +69,7 @@ const STATUS_BADGE: Record<
 };
 
 export function CentralEnviosView() {
-  const { clientes, sincronizarDaNuvem } = useApp();
+  const { clientes, tarefas, sincronizarDaNuvem } = useApp();
 
   const [itens, setItens] = useState<AutomacaoFilaGuia[]>([]);
   const [resumo, setResumo] = useState<ResumoFila>({
@@ -89,9 +89,11 @@ export function CentralEnviosView() {
   const [competenciaFiltro, setCompetenciaFiltro] = useState<string>('');
   const [busca, setBusca] = useState<string>('');
 
-  // Seleção em lote
+  // Seleção em lote + Vínculo manual de cliente e tarefa
   const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
   const [editandoClienteId, setEditandoClienteId] = useState<string | null>(null);
+  const [editandoTarefaId, setEditandoTarefaId] = useState<string | null>(null);
+  const [baixarTarefaNoWhatsApp, setBaixarTarefaNoWhatsApp] = useState<boolean>(true);
 
   // Modal de confirmação manual de divergência
   const [modalDivergencia, setModalDivergencia] = useState<{
@@ -168,11 +170,30 @@ export function CentralEnviosView() {
     });
   }, [itens, busca]);
 
+  const isItemEmailEnviado = (item: AutomacaoFilaGuia) =>
+    Boolean(
+      item.email_enviado ||
+        item.enviado_em ||
+        item.status === 'enviado_email' ||
+        item.status === 'concluido'
+    );
+
+  const isItemWhatsAppEnviado = (item: AutomacaoFilaGuia) =>
+    Boolean(
+      item.whatsapp_enviado ||
+        item.whatsapp_enviado_em ||
+        item.status === 'enviado_whatsapp'
+    );
+
+  // Qualquer guia cujo e-mail ainda não foi enviado (nem está na fila de e-mail/descartada)
+  // permanece selecionável pelo checkbox — mesmo que já tenha sido enviada no WhatsApp!
+  const isItemElegivelEmail = (item: AutomacaoFilaGuia) =>
+    !isItemEmailEnviado(item) &&
+    item.status !== 'aprovado_email' &&
+    item.status !== 'descartado';
+
   const elegiveisAprovacao = useMemo(
-    () =>
-      itensVisiveis.filter(i =>
-        ['pendente_aprovacao', 'erro', 'enviado_whatsapp'].includes(i.status)
-      ),
+    () => itensVisiveis.filter(isItemElegivelEmail),
     [itensVisiveis]
   );
 
@@ -225,6 +246,38 @@ export function CentralEnviosView() {
     mostrarToast('Cliente vinculado com sucesso! Tarefa correspondente verificada.');
     await carregarFila();
     void sincronizarDaNuvem();
+  };
+
+  const handleVincularTarefaManual = async (itemId: string, tarefaId: string) => {
+    const resp = await executarPatchFila({
+      acao: 'vincular_tarefa',
+      id: itemId,
+      tarefa_id: tarefaId || null
+    });
+    if (!resp.ok) {
+      mostrarToast(resp.data?.error || 'Erro ao vincular tarefa.', 'erro');
+      return;
+    }
+    setEditandoTarefaId(null);
+    mostrarToast(
+      tarefaId
+        ? 'Tarefa vinculada com sucesso! Guia anexada e status atualizado.'
+        : 'Vínculo com tarefa removido.'
+    );
+    await carregarFila();
+    void sincronizarDaNuvem();
+  };
+
+  const handleEnviarItemUnicoParaFilaEmail = (item: AutomacaoFilaGuia) => {
+    if (!item.cliente_id) {
+      mostrarToast(`Vincule um cliente antes de enviar "${item.nome_arquivo}" para a fila de e-mail.`, 'erro');
+      return;
+    }
+    if (item.alerta_divergencia) {
+      setModalDivergencia({ todosIds: [item.id], divergentes: [item], limposIds: [] });
+      return;
+    }
+    void dispararAprovacaoLote([item.id], false);
   };
 
   const dispararAprovacaoLote = async (ids: string[], confirmarDivergentes = false) => {
@@ -292,10 +345,13 @@ export function CentralEnviosView() {
 
     const resp = await executarPatchFila({
       acao: 'marcar_whatsapp',
-      id: item.id
+      id: item.id,
+      baixar_tarefa: baixarTarefaNoWhatsApp
     });
     if (resp.ok) {
-      mostrarToast(`Aviso WhatsApp aberto e registrado para ${item.cliente_nome || item.pasta_cliente_nome}.`);
+      mostrarToast(
+        `Aviso WhatsApp registrado para ${item.cliente_nome || item.pasta_cliente_nome}. A fila de e-mail continua disponível!`
+      );
       await carregarFila();
       void sincronizarDaNuvem();
     }
@@ -706,6 +762,19 @@ export function CentralEnviosView() {
               ))}
             </select>
 
+            <label
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11px] font-semibold text-emerald-900 cursor-pointer"
+              title="Quando marcado, clicar em WhatsApp (1 Clique) conclui automaticamente a tarefa vinculada em aberto"
+            >
+              <input
+                type="checkbox"
+                checked={baixarTarefaNoWhatsApp}
+                onChange={e => setBaixarTarefaNoWhatsApp(e.target.checked)}
+                className="rounded border-emerald-400 text-emerald-600"
+              />
+              <span>Baixar tarefa no WhatsApp</span>
+            </label>
+
             <button
               type="button"
               disabled={selecionados.size === 0 || acaoBusy}
@@ -773,11 +842,23 @@ export function CentralEnviosView() {
               ) : (
                 itensVisiveis.map(item => {
                   const statusMeta = STATUS_BADGE[item.status] || STATUS_BADGE.pendente_aprovacao;
-                  const podeSelecionar = ['pendente_aprovacao', 'erro', 'enviado_whatsapp'].includes(
-                    item.status
-                  );
+                  const whatsappEnviado = isItemWhatsAppEnviado(item);
+                  const emailEnviado = isItemEmailEnviado(item);
+                  const podeSelecionar = isItemElegivelEmail(item);
+                  const podeEnviarRapidoEmail = whatsappEnviado && podeSelecionar;
                   const mostrandoSelect = !item.cliente_id || editandoClienteId === item.id;
+                  const mostrandoSelectTarefa = editandoTarefaId === item.id;
                   const temWhats = Boolean(item.cliente_whatsapp && item.cliente_whatsapp.replace(/\D/g, '').length >= 10);
+
+                  const tarefasDoClienteAbertas = item.cliente_id
+                    ? tarefas
+                        .filter(t => t.cliente_id === item.cliente_id && t.status !== 'Concluída')
+                        .sort((a, b) => {
+                          const aMatch = a.competencia === item.competencia ? 0 : 1;
+                          const bMatch = b.competencia === item.competencia ? 0 : 1;
+                          return aMatch - bMatch || a.titulo.localeCompare(b.titulo);
+                        })
+                    : [];
 
                   return (
                     <tr
@@ -914,53 +995,123 @@ export function CentralEnviosView() {
                         )}
                       </td>
 
-                      {/* Status Fila & Tarefa */}
-                      <td className="py-3 px-2.5 space-y-1 whitespace-nowrap">
-                        <div>
+                      {/* Status Fila & Tarefa (com vínculo manual de fallback) */}
+                      <td className="py-3 px-2.5 space-y-1 min-w-[165px]">
+                        <div className="flex items-center gap-1 flex-wrap">
                           <span
                             className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusMeta.className}`}
                           >
                             {statusMeta.label}
                           </span>
+                          {emailEnviado && (
+                            <span className="inline-block px-1.5 py-0.5 rounded-full bg-blue-50 text-brand-blue border border-blue-200 text-[9px] font-extrabold">
+                              ✓ E-mail
+                            </span>
+                          )}
                         </div>
-                        {item.tarefa_id ? (
-                          <p className="text-[10px] text-slate-600">
-                            Tarefa:{' '}
-                            <strong
-                              className={
-                                item.tarefa_status === 'Concluída'
-                                  ? 'text-emerald-700'
-                                  : item.tarefa_status === 'Aguardando Envio'
-                                  ? 'text-amber-700'
-                                  : 'text-slate-800'
-                              }
+
+                        {mostrandoSelectTarefa ? (
+                          <div className="space-y-1 pt-0.5">
+                            <select
+                              value={item.tarefa_id || ''}
+                              disabled={acaoBusy}
+                              onChange={e => void handleVincularTarefaManual(item.id, e.target.value)}
+                              className="w-full px-2 py-1 text-[11px] bg-white border border-brand-blue rounded-lg focus:outline-none"
                             >
-                              {item.tarefa_status || 'Vinculada'}
-                            </strong>
-                          </p>
+                              <option value="">— Sem tarefa vinculada —</option>
+                              {tarefasDoClienteAbertas.length > 0 ? (
+                                tarefasDoClienteAbertas.map(t => (
+                                  <option key={t.id} value={t.id}>
+                                    [{t.competencia || t.data_prazo_legal}] {t.titulo}
+                                  </option>
+                                ))
+                              ) : (
+                                <option value="" disabled>
+                                  Nenhuma tarefa aberta deste cliente
+                                </option>
+                              )}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setEditandoTarefaId(null)}
+                              className="text-[10px] text-slate-500 hover:text-slate-800 underline"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : item.tarefa_id ? (
+                          <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-slate-600">
+                            <span title={item.tarefa_titulo || ''}>
+                              Tarefa:{' '}
+                              <strong
+                                className={
+                                  item.tarefa_status === 'Concluída'
+                                    ? 'text-emerald-700'
+                                    : item.tarefa_status === 'Aguardando Envio'
+                                    ? 'text-amber-700'
+                                    : 'text-slate-800'
+                                }
+                              >
+                                {item.tarefa_status || 'Vinculada'}
+                              </strong>
+                            </span>
+                            {item.cliente_id && (
+                              <button
+                                type="button"
+                                onClick={() => setEditandoTarefaId(item.id)}
+                                className="text-[10px] font-semibold text-brand-blue hover:underline"
+                              >
+                                trocar
+                              </button>
+                            )}
+                          </div>
+                        ) : item.cliente_id ? (
+                          <button
+                            type="button"
+                            onClick={() => setEditandoTarefaId(item.id)}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 hover:text-brand-blue underline decoration-dashed underline-offset-2"
+                            title="Clique para escolher manualmente qual tarefa aberta deste cliente vincular e baixar"
+                          >
+                            <Link2 className="w-3 h-3 shrink-0" />
+                            <span>Sem vínculo — Vincular tarefa</span>
+                          </button>
                         ) : (
-                          <p className="text-[10px] text-slate-400">Sem vínculo</p>
+                          <p className="text-[10px] text-slate-400">Sem vínculo (vincule o cliente)</p>
                         )}
-                        {item.whatsapp_enviado_em && (
+
+                        {whatsappEnviado && (
                           <p className="text-[10px] font-bold text-emerald-700">✓ WhatsApp feito</p>
                         )}
                         {item.erro_log && (
-                          <p className="text-[10px] text-red-600 max-w-[150px] truncate" title={item.erro_log}>
+                          <p className="text-[10px] text-red-600 max-w-[160px] truncate" title={item.erro_log}>
                             Erro: {item.erro_log}
                           </p>
                         )}
                       </td>
 
-                      {/* Ações: WhatsApp 1 Clique + Descartar */}
+                      {/* Ações: WhatsApp 1 Clique + Botão rápido Fila E-mail + Descartar */}
                       <td className="py-3 px-2.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex flex-col sm:flex-row items-end sm:items-center gap-1">
+                          {podeEnviarRapidoEmail && (
+                            <button
+                              type="button"
+                              disabled={acaoBusy}
+                              onClick={() => handleEnviarItemUnicoParaFilaEmail(item)}
+                              title="Mesmo já avisado no WhatsApp, aprova esta guia para disparo automático por e-mail"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-brand-blue hover:bg-brand-blue-hover text-white text-[11px] font-bold shadow-xs transition-all disabled:opacity-40"
+                            >
+                              <Mail className="w-3.5 h-3.5 shrink-0" />
+                              <span>Enviar p/ Fila de E-mail</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             disabled={!temWhats || acaoBusy}
                             onClick={() => void handleWhatsAppUmClique(item)}
                             title={
                               temWhats
-                                ? 'Abrir WhatsApp Web com mensagem pronta e registrar aviso'
+                                ? 'Abrir WhatsApp Web com mensagem pronta (não cancela a fila de e-mail)'
                                 : 'Vincule um cliente com WhatsApp cadastrado'
                             }
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed"

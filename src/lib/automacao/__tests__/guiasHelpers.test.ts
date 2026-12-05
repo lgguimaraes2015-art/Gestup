@@ -146,6 +146,64 @@ describe('Automação de Guias — Helpers Determinísticos', () => {
     expect(inferirTipoImposto('', 'FGTS1126.pdf')).toBe('FGTS');
   });
 
+  it('casa tarefas com formatos variados de competência (2026-11, 112026, vencimento) e sinônimos amplos (SN, previdenci, INSS+FGTS)', () => {
+    const tarefasVariadas: Tarefa[] = [
+      {
+        id: 'tar-sn',
+        titulo: 'Fechamento SN Mensal',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Normal',
+        cliente_id: 'cli-x',
+        cliente_nome: 'Adega LK',
+        responsavel: 'Guilherme',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-18',
+        categoria: 'Fiscal',
+        competencia: '2026-11',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-11-01'
+      },
+      {
+        id: 'tar-combo',
+        titulo: 'Envio Guias INSS+FGTS',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Alta',
+        cliente_id: 'cli-x',
+        cliente_nome: 'Adega LK',
+        responsavel: 'Ygor',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-18',
+        categoria: 'Pessoal',
+        competencia: '112026',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-11-01'
+      },
+      {
+        id: 'tar-sem-comp',
+        titulo: 'Guia Previdenciária Mensal',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Normal',
+        cliente_id: 'cli-y',
+        cliente_nome: 'Outro Cliente',
+        responsavel: 'Ygor',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-18',
+        categoria: 'Pessoal',
+        competencia: '',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-11-01'
+      }
+    ];
+
+    expect(encontrarTarefaCompativel(tarefasVariadas, 'cli-x', '11/2026', 'Simples Nacional')?.id).toBe('tar-sn');
+    expect(encontrarTarefaCompativel(tarefasVariadas, 'cli-x', '11/2026', 'INSS')?.id).toBe('tar-combo');
+    expect(encontrarTarefaCompativel(tarefasVariadas, 'cli-x', '11/2026', 'FGTS')?.id).toBe('tar-combo');
+    expect(encontrarTarefaCompativel(tarefasVariadas, 'cli-y', '11/2026', 'INSS')?.id).toBe('tar-sem-comp');
+  });
+
   it('gera link wa.me/55 com mensagem personalizada da guia', () => {
     const url = montarLinkWhatsAppGuia({
       clienteNome: 'Academia Powersong',

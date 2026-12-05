@@ -1092,6 +1092,8 @@ export interface AutomacaoFilaGuia {
   status: AutomacaoFilaStatus;
   erro_log: string | null;
   whatsapp_enviado_em?: string | null;
+  whatsapp_enviado?: boolean;
+  email_enviado?: boolean;
   created_at: string;
   updated_at: string;
   enviado_em: string | null;

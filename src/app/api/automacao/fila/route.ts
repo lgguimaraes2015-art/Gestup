@@ -96,6 +96,11 @@ export async function GET(req: NextRequest) {
           cli?.contatos_notificacao?.[0]?.telefoneOuGrupo ||
           null;
 
+        const whatsappEnviado = Boolean(row.whatsapp_enviado_em || row.status === 'enviado_whatsapp');
+        const emailEnviado = Boolean(
+          row.enviado_em || row.status === 'enviado_email' || row.status === 'concluido'
+        );
+
         return {
           id: row.id,
           drive_file_id: row.drive_file_id,
@@ -111,6 +116,8 @@ export async function GET(req: NextRequest) {
           status: row.status,
           erro_log: row.erro_log,
           whatsapp_enviado_em: row.whatsapp_enviado_em ? new Date(row.whatsapp_enviado_em).toISOString() : null,
+          whatsapp_enviado: whatsappEnviado,
+          email_enviado: emailEnviado,
           created_at: new Date(row.created_at).toISOString(),
           updated_at: new Date(row.updated_at).toISOString(),
           enviado_em: row.enviado_em ? new Date(row.enviado_em).toISOString() : null,
@@ -131,7 +138,7 @@ export async function GET(req: NextRequest) {
         ).length,
         aprovados_email: ativos.filter(i => i.status === 'aprovado_email').length,
         concluidos_mes: ativos.filter(i => {
-          if (!['enviado_email', 'enviado_whatsapp', 'concluido'].includes(i.status)) return false;
+          if (!i.email_enviado && !i.whatsapp_enviado) return false;
           const refDate = new Date(i.enviado_em || i.whatsapp_enviado_em || i.updated_at);
           return refDate.getMonth() === mesAtual && refDate.getFullYear() === anoAtual;
         }).length
@@ -154,7 +161,7 @@ export async function GET(req: NextRequest) {
             return Boolean(item.alerta_divergencia);
           }
           if (statusFiltro === 'concluidos') {
-            return ['enviado_email', 'enviado_whatsapp', 'concluido'].includes(item.status);
+            return Boolean(item.email_enviado || item.whatsapp_enviado);
           }
           return item.status === statusFiltro;
         }
@@ -184,6 +191,7 @@ export async function GET(req: NextRequest) {
 interface PatchFilaPayload {
   acao?:
     | 'vincular_cliente'
+    | 'vincular_tarefa'
     | 'aprovar_email'
     | 'marcar_whatsapp'
     | 'descartar'
@@ -191,6 +199,8 @@ interface PatchFilaPayload {
   id?: string;
   ids?: string[];
   cliente_id?: string | null;
+  tarefa_id?: string | null;
+  baixar_tarefa?: boolean;
   confirmar_divergentes?: boolean;
   nova_competencia?: string;
 }
@@ -384,6 +394,97 @@ export async function PATCH(req: NextRequest) {
         );
       }
 
+      if (acao === 'vincular_tarefa') {
+        const id = String(body?.id || '').trim();
+        const tarefaId = body?.tarefa_id ? String(body.tarefa_id).trim() : null;
+        if (!id) {
+          await client.query('ROLLBACK');
+          return NextResponse.json({ ok: false, error: 'Campo "id" é obrigatório.' }, { status: 400 });
+        }
+
+        const itemRes = await client.query<RowFilaDB>(
+          `SELECT * FROM automacao_fila_guias WHERE id = $1 LIMIT 1`,
+          [id]
+        );
+        const item = itemRes.rows[0];
+        if (!item) {
+          await client.query('ROLLBACK');
+          return NextResponse.json({ ok: false, error: 'Item não encontrado na fila.' }, { status: 404 });
+        }
+
+        if (tarefaId) {
+          const [clientes, tarefas] = await Promise.all([
+            lerClientesDoBanco(client),
+            lerTarefasDoBanco(client)
+          ]);
+          const cli = item.cliente_id ? clientes.find(c => c.id === item.cliente_id) : undefined;
+          const idx = tarefas.findIndex(t => t.id === tarefaId);
+          if (idx >= 0) {
+            const agoraIso = new Date().toISOString();
+            const hojeIso = agoraIso.slice(0, 10);
+            const atual = tarefas[idx];
+            const jaEnviadoEmail = Boolean(
+              item.enviado_em || item.status === 'enviado_email' || item.status === 'concluido'
+            );
+            const jaEnviadoWhats = Boolean(item.whatsapp_enviado_em || item.status === 'enviado_whatsapp');
+            const anexosAtuais = Array.isArray(atual.arquivos_anexos) ? atual.arquivos_anexos : [];
+            const jaAnexado = anexosAtuais.some(a => a.url === item.drive_file_url);
+
+            const atualizadas = [...tarefas];
+            atualizadas[idx] = {
+              ...atual,
+              status:
+                jaEnviadoEmail || jaEnviadoWhats
+                  ? 'Concluída'
+                  : atual.status === 'Concluída'
+                  ? 'Concluída'
+                  : 'Aguardando Envio',
+              data_conclusao:
+                jaEnviadoEmail || jaEnviadoWhats ? atual.data_conclusao || hojeIso : atual.data_conclusao,
+              eh_pagamento: true,
+              guia_pagamento: {
+                ...(atual.guia_pagamento || {
+                  data_vencimento: atual.data_prazo_legal || '',
+                  enviado_email: jaEnviadoEmail,
+                  enviado_whatsapp: jaEnviadoWhats,
+                  data_envio: jaEnviadoEmail || jaEnviadoWhats ? agoraIso : ''
+                }),
+                arquivo_nome: item.nome_arquivo,
+                arquivo_url: item.drive_file_url,
+                enviado_email: atual.guia_pagamento?.enviado_email || jaEnviadoEmail,
+                enviado_whatsapp: atual.guia_pagamento?.enviado_whatsapp || jaEnviadoWhats,
+                email_destinatario: cli?.email || atual.guia_pagamento?.email_destinatario,
+                telefone_destinatario:
+                  cli?.whatsapp || cli?.telefone || atual.guia_pagamento?.telefone_destinatario
+              },
+              arquivos_anexos: jaAnexado
+                ? anexosAtuais
+                : [
+                    ...anexosAtuais,
+                    {
+                      id: `drive-${item.drive_file_id}`,
+                      nome: item.nome_arquivo,
+                      url: item.drive_file_url,
+                      data_upload: agoraIso
+                    }
+                  ]
+            };
+            await salvarTarefasNoBanco(client, atualizadas);
+          }
+        }
+
+        const updRes = await client.query(
+          `UPDATE automacao_fila_guias
+           SET tarefa_id = $1, updated_at = NOW()
+           WHERE id = $2
+           RETURNING *`,
+          [tarefaId, id]
+        );
+
+        await client.query('COMMIT');
+        return NextResponse.json({ ok: true, item: updRes.rows[0] }, { headers: NO_CACHE_HEADERS });
+      }
+
       if (acao === 'marcar_whatsapp') {
         const id = String(body?.id || '').trim();
         if (!id) {
@@ -391,12 +492,14 @@ export async function PATCH(req: NextRequest) {
           return NextResponse.json({ ok: false, error: 'Campo "id" é obrigatório.' }, { status: 400 });
         }
 
+        // Trilhas independentes: marcar WhatsApp grava whatsapp_enviado_em SEM tirar a guia da fila de e-mail!
+        // Apenas promove para 'concluido' se o e-mail já foi enviado anteriormente.
         const updRes = await client.query<RowFilaDB>(
           `UPDATE automacao_fila_guias
            SET whatsapp_enviado_em = NOW(),
                status = CASE
                  WHEN status IN ('enviado_email', 'concluido') THEN 'concluido'
-                 ELSE 'enviado_whatsapp'
+                 ELSE status
                END,
                updated_at = NOW()
            WHERE id = $1
@@ -410,16 +513,38 @@ export async function PATCH(req: NextRequest) {
           return NextResponse.json({ ok: false, error: 'Item não encontrado.' }, { status: 404 });
         }
 
-        // Atualiza flag enviado_whatsapp na tarefa vinculada, se houver
-        if (row.tarefa_id) {
-          const tarefas = await lerTarefasDoBanco(client);
-          const idx = tarefas.findIndex(t => t.id === row.tarefa_id);
+        // Atualiza flag enviado_whatsapp e (opcionalmente) conclui tarefa vinculada em aberto
+        const deveBaixarTarefa = body?.baixar_tarefa !== false;
+        const tarefas = await lerTarefasDoBanco(client);
+        let tarefaIdAlvo = row.tarefa_id;
+        if (!tarefaIdAlvo && row.cliente_id && row.competencia) {
+          const match = encontrarTarefaCompativel(
+            tarefas,
+            row.cliente_id,
+            row.competencia,
+            row.tipo_imposto
+          );
+          if (match) {
+            tarefaIdAlvo = match.id;
+            await client.query(
+              `UPDATE automacao_fila_guias SET tarefa_id = $1 WHERE id = $2`,
+              [tarefaIdAlvo, row.id]
+            );
+          }
+        }
+
+        if (tarefaIdAlvo) {
+          const idx = tarefas.findIndex(t => t.id === tarefaIdAlvo);
           if (idx >= 0) {
             const agoraIso = new Date().toISOString();
+            const hojeIso = agoraIso.slice(0, 10);
             const atual = tarefas[idx];
             const atualizadas = [...tarefas];
             atualizadas[idx] = {
               ...atual,
+              status: deveBaixarTarefa ? 'Concluída' : atual.status,
+              data_conclusao: deveBaixarTarefa ? atual.data_conclusao || hojeIso : atual.data_conclusao,
+              eh_pagamento: true,
               guia_pagamento: {
                 ...(atual.guia_pagamento || {
                   arquivo_nome: row.nome_arquivo,

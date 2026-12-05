@@ -337,17 +337,84 @@ export function vincularClienteAutomatico(
 }
 
 const SINONIMOS_IMPOSTO: Record<string, string[]> = {
-  'simples nacional': ['simples nacional', 'simples', 'das', 'pgdas', 'pgdas d'],
-  das: ['das', 'simples nacional', 'simples', 'pgdas'],
-  inss: ['inss', 'dctfweb', 'darf previdenciario', 'previdencia', 'gps'],
-  fgts: ['fgts', 'fgts digital', 'gfd', 'sefip'],
+  'simples nacional': ['simples nacional', 'simples', 'das', 'pgdas', 'pgdas d', 'sn'],
+  das: ['das', 'simples nacional', 'simples', 'pgdas', 'sn'],
+  inss: ['inss', 'dctfweb', 'darf previdenciario', 'darf inss', 'previdenci', 'gps', 'inss fgts'],
+  fgts: ['fgts', 'fgts digital', 'gfd', 'sefip', 'inss fgts'],
   darf: ['darf', 'pis', 'cofins', 'irpj', 'csll', 'irrf', 'retencoes', 'federal'],
   iss: ['iss', 'issqn', 'prefeitura', 'municipal'],
   icms: ['icms', 'dare', 'gnre', 'difal', 'estadual']
 };
 
 /**
+ * Converte qualquer representação de competência ("11/2026", "2026-11", "112026", "2026/11", "11-2026")
+ * em { mes: "11", ano: "2026", competencia: "11/2026" }.
+ */
+export function normalizarCompetenciaGenerica(valor?: string | null): CompetenciaExtraida | null {
+  const txt = String(valor ?? '').trim();
+  if (!txt) return null;
+
+  // MM/AAAA, MM-AAAA, MM.AAAA
+  const mmAaaaSep = txt.match(/^(0?[1-9]|1[0-2])[\/\-.\s](20\d{2})$/);
+  if (mmAaaaSep) {
+    const mes = mmAaaaSep[1].padStart(2, '0');
+    const ano = mmAaaaSep[2];
+    return { mes, ano, competencia: `${mes}/${ano}` };
+  }
+
+  // AAAA-MM, AAAA/MM, AAAA-MM-DD (data ISO)
+  const aaaaMm = txt.match(/^(20\d{2})[\/\-.](0?[1-9]|1[0-2])(?:[\/\-.]\d{1,2})?$/);
+  if (aaaaMm) {
+    const ano = aaaaMm[1];
+    const mes = aaaaMm[2].padStart(2, '0');
+    return { mes, ano, competencia: `${mes}/${ano}` };
+  }
+
+  // DD/MM/AAAA (data BR)
+  const brData = txt.match(/^\d{1,2}\/(0?[1-9]|1[0-2])\/(20\d{2})$/);
+  if (brData) {
+    const mes = brData[1].padStart(2, '0');
+    const ano = brData[2];
+    return { mes, ano, competencia: `${mes}/${ano}` };
+  }
+
+  // MMAAAA (6 dígitos)
+  const mmAaaa = txt.match(/^(0[1-9]|1[0-2])(20\d{2})$/);
+  if (mmAaaa) {
+    return { mes: mmAaaa[1], ano: mmAaaa[2], competencia: `${mmAaaa[1]}/${mmAaaa[2]}` };
+  }
+
+  // MMAA (4 dígitos)
+  const mmAa = txt.match(/^(0[1-9]|1[0-2])([2-4]\d)$/);
+  if (mmAa) {
+    const ano = `20${mmAa[2]}`;
+    return { mes: mmAa[1], ano, competencia: `${mmAa[1]}/${ano}` };
+  }
+
+  return null;
+}
+
+function competenciaMesSeguinte(comp: CompetenciaExtraida): string {
+  const m = parseInt(comp.mes, 10);
+  const a = parseInt(comp.ano, 10);
+  if (m === 12) return `01/${a + 1}`;
+  return `${String(m + 1).padStart(2, '0')}/${a}`;
+}
+
+function textoContemPalavraChave(textoNorm: string, kw: string): boolean {
+  if (!kw) return false;
+  // Tokens muito curtos (ex: "sn", "das") usam fronteira de palavra para evitar falsos positivos
+  if (kw.length <= 3) {
+    const re = new RegExp(`(?:^|\\s)${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`);
+    return re.test(textoNorm);
+  }
+  return textoNorm.includes(kw);
+}
+
+/**
  * Procura em gestup_v2_tarefas uma tarefa em aberto compatível com cliente_id, competência e tipo_imposto.
+ * - Aceita competência da tarefa nos formatos 11/2026, 2026-11, 112026 ou mês/ano da data de vencimento/referência.
+ * - Usa sinônimos amplos (Simples/DAS/PGDAS/SN, INSS/DCTFWeb/GPS/Previdenci/INSS+FGTS, FGTS/SEFIP/INSS+FGTS).
  */
 export function encontrarTarefaCompativel(
   tarefas: Tarefa[],
@@ -357,35 +424,94 @@ export function encontrarTarefaCompativel(
 ): Tarefa | null {
   if (!clienteId || !competencia || !tipoImposto) return null;
 
+  const compAlvo = normalizarCompetenciaGenerica(competencia);
+  if (!compAlvo) return null;
+  const compVencimentoSeguinte = competenciaMesSeguinte(compAlvo);
+
   const normImposto = normalizarTextoAutomacao(tipoImposto);
-  const palavrasChave = new Set<string>([normImposto]);
+  const palavrasChaveEspecificas = new Set<string>([normImposto]);
+  const palavrasChaveCombinadas = new Set<string>();
 
   for (const [chave, syns] of Object.entries(SINONIMOS_IMPOSTO)) {
     if (normImposto === chave || normImposto.includes(chave) || syns.includes(normImposto)) {
-      for (const s of syns) palavrasChave.add(s);
-    }
-  }
-
-  const candidatas = tarefas.filter(
-    t =>
-      t.cliente_id === clienteId &&
-      t.competencia === competencia &&
-      t.status !== 'Concluída'
-  );
-
-  if (candidatas.length === 0) return null;
-
-  // Prioriza match exato de sinônimo no título ou descrição
-  for (const tarefa of candidatas) {
-    const texto = normalizarTextoAutomacao(`${tarefa.titulo} ${tarefa.descricao || ''}`);
-    for (const kw of Array.from(palavrasChave)) {
-      if (kw && texto.includes(kw)) {
-        return tarefa;
+      for (const s of syns) {
+        if (s === 'inss fgts') {
+          palavrasChaveCombinadas.add(s);
+        } else {
+          palavrasChaveEspecificas.add(s);
+        }
       }
     }
   }
 
-  return null;
+  const abertasDoCliente = tarefas.filter(
+    t => t.cliente_id === clienteId && t.status !== 'Concluída'
+  );
+  if (abertasDoCliente.length === 0) return null;
+
+  let melhorTarefa: Tarefa | null = null;
+  let melhorScore = 0;
+
+  for (const tarefa of abertasDoCliente) {
+    // 1. Avalia match de competência (campo competencia -> data vencimento/referência)
+    let scoreComp = 0;
+    const compTarefa = normalizarCompetenciaGenerica(tarefa.competencia);
+    if (compTarefa) {
+      if (compTarefa.competencia === compAlvo.competencia) {
+        scoreComp = 30;
+      }
+    }
+
+    if (scoreComp === 0) {
+      const datasRef = [
+        tarefa.data_prazo_legal,
+        tarefa.data_prazo_meta,
+        tarefa.guia_pagamento?.data_vencimento
+      ];
+      for (const dt of datasRef) {
+        const compDt = normalizarCompetenciaGenerica(dt);
+        if (!compDt) continue;
+        if (compDt.competencia === compAlvo.competencia) {
+          scoreComp = Math.max(scoreComp, 20);
+        } else if (compDt.competencia === compVencimentoSeguinte && !compTarefa) {
+          // Somente usa mês seguinte do vencimento quando a tarefa não tem competência explícita diferente
+          scoreComp = Math.max(scoreComp, 15);
+        }
+      }
+    }
+
+    if (scoreComp === 0) continue;
+
+    // 2. Avalia match de imposto no título / descrição
+    const texto = normalizarTextoAutomacao(`${tarefa.titulo} ${tarefa.descricao || ''}`);
+    let scoreImposto = 0;
+
+    for (const kw of Array.from(palavrasChaveEspecificas)) {
+      if (textoContemPalavraChave(texto, kw)) {
+        scoreImposto = 20;
+        break;
+      }
+    }
+
+    if (scoreImposto === 0) {
+      for (const kw of Array.from(palavrasChaveCombinadas)) {
+        if (textoContemPalavraChave(texto, kw)) {
+          scoreImposto = 12;
+          break;
+        }
+      }
+    }
+
+    if (scoreImposto === 0) continue;
+
+    const scoreTotal = scoreComp + scoreImposto;
+    if (scoreTotal > melhorScore) {
+      melhorScore = scoreTotal;
+      melhorTarefa = tarefa;
+    }
+  }
+
+  return melhorTarefa;
 }
 
 /**

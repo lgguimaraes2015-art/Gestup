@@ -88,20 +88,50 @@ export function extrairCompetenciaDeArquivo(nomeArquivo: string): CompetenciaExt
 }
 
 /**
- * Normaliza pasta_ano e pasta_mes vindos do Google Drive (ex: "2026" + "10 - Outubro" -> "10/2026").
+ * Normaliza pasta_ano e pasta_mes vindos do Google Drive.
+ * Suporta:
+ * - pasta_ano="2026", pasta_mes="112026" (MMAAAA - 6 dígitos) -> "11/2026"
+ * - pasta_ano="2026", pasta_mes="11" ou "10 - Outubro" ou "Novembro" -> "11/2026"
+ * Detecta também incoerência interna se o ano dentro de MMAAAA divergir de pasta_ano (ex: pasta 2026/112025).
  */
 export function normalizarPastaAnoMes(
   pastaAno?: string | number | null,
   pastaMes?: string | number | null
-): CompetenciaExtraida | null {
+): (CompetenciaExtraida & { labelPasta: string; divergenciaInternaPasta?: string }) | null {
   const anoStr = String(pastaAno ?? '').trim();
   const mesStr = String(pastaMes ?? '').trim();
-  if (!anoStr || !mesStr) return null;
+  if (!mesStr && !anoStr) return null;
 
   const anoMatch = anoStr.match(/(20\d{2})/) || anoStr.match(/^([2-4]\d)$/);
-  if (!anoMatch) return null;
-  const ano = anoMatch[1].length === 2 ? `20${anoMatch[1]}` : anoMatch[1];
+  const anoPasta = anoMatch
+    ? anoMatch[1].length === 2
+      ? `20${anoMatch[1]}`
+      : anoMatch[1]
+    : null;
 
+  // Caso 1: pasta_mes no formato MMAAAA (6 dígitos, ex: "112026", "012026")
+  const mmAaaaMatch = mesStr.match(/^(0[1-9]|1[0-2])(20\d{2})$/);
+  if (mmAaaaMatch) {
+    const mes = mmAaaaMatch[1];
+    const anoNoMes = mmAaaaMatch[2];
+    const labelPasta = anoPasta ? `${anoPasta}/${mesStr}` : mesStr;
+    const divergenciaInternaPasta =
+      anoPasta && anoPasta !== anoNoMes
+        ? `Pasta do mês "${mesStr}" (${mes}/${anoNoMes}) diverge da pasta do ano "${anoPasta}".`
+        : undefined;
+
+    return {
+      mes,
+      ano: anoNoMes,
+      competencia: `${mes}/${anoNoMes}`,
+      labelPasta,
+      divergenciaInternaPasta
+    };
+  }
+
+  if (!anoPasta || !mesStr) return null;
+
+  // Caso 2: pasta_mes com 1 ou 2 dígitos (ex: "11", "01", "10 - Outubro") ou nome do mês
   let mes: string | null = null;
   const mesNumMatch = mesStr.match(/(?:^|[^0-9])(0?[1-9]|1[0-2])(?:$|[^0-9])/);
   if (mesNumMatch) {
@@ -117,11 +147,16 @@ export function normalizarPastaAnoMes(
   }
 
   if (!mes) return null;
-  return { mes, ano, competencia: `${mes}/${ano}` };
+  return {
+    mes,
+    ano: anoPasta,
+    competencia: `${mes}/${anoPasta}`,
+    labelPasta: `${anoPasta}/${mes}`
+  };
 }
 
 /**
- * Executa a Dupla Conferência entre a competência extraída do nome do arquivo e a pasta (ano/mês) do Drive.
+ * Executa a Dupla Conferência entre a competência extraída do nome do arquivo e a pasta (AAAA / MMAAAA ou MM) do Drive.
  */
 export function verificarDivergenciaCompetencia(params: {
   nomeArquivo: string;
@@ -137,10 +172,19 @@ export function verificarDivergenciaCompetencia(params: {
   const compPasta = normalizarPastaAnoMes(params.pastaAno, params.pastaMes);
 
   if (compArquivo && compPasta) {
+    if (compPasta.divergenciaInternaPasta) {
+      return {
+        competencia: compArquivo.competencia,
+        alertaDivergencia: `Divergência na estrutura de pastas: ${compPasta.divergenciaInternaPasta} (arquivo "${params.nomeArquivo}" indica ${compArquivo.competencia}).`,
+        competenciaArquivo: compArquivo,
+        competenciaPasta: compPasta
+      };
+    }
+
     if (compArquivo.competencia !== compPasta.competencia) {
       return {
         competencia: compArquivo.competencia,
-        alertaDivergencia: `Divergência de competência: arquivo "${params.nomeArquivo}" indica ${compArquivo.competencia}, mas foi salvo na pasta ${compPasta.ano}/${compPasta.mes} (${compPasta.competencia}).`,
+        alertaDivergencia: `Divergência de competência: arquivo "${params.nomeArquivo}" indica ${compArquivo.competencia}, mas foi salvo na pasta ${compPasta.labelPasta} (${compPasta.competencia}).`,
         competenciaArquivo: compArquivo,
         competenciaPasta: compPasta
       };
@@ -165,7 +209,7 @@ export function verificarDivergenciaCompetencia(params: {
   if (compPasta) {
     return {
       competencia: compPasta.competencia,
-      alertaDivergencia: `Competência não identificada no nome do arquivo "${params.nomeArquivo}"; adotada a pasta ${compPasta.ano}/${compPasta.mes} (${compPasta.competencia}) para conferência.`,
+      alertaDivergencia: `Competência não identificada no nome do arquivo "${params.nomeArquivo}"; adotada a pasta ${compPasta.labelPasta} (${compPasta.competencia}) para conferência.`,
       competenciaArquivo: null,
       competenciaPasta: compPasta
     };
@@ -180,19 +224,45 @@ export function verificarDivergenciaCompetencia(params: {
 }
 
 /**
- * Garante um tipo de imposto padronizado usando o informado pelo Apps Script ou inferindo do nome do arquivo.
+ * Define o tipo_imposto padronizado:
+ * - Pasta "INSS+FGTS": separa pelo prefixo do nome do arquivo (INSS/DARF -> "INSS"; FGTS -> "FGTS")
+ * - Pasta "SIMPLES NACIONAL": retorna "Simples Nacional"
+ * - Demais pastas ou nome do arquivo: normaliza mantendo o rótulo canônico.
  */
 export function inferirTipoImposto(tipoInformado?: string | null, nomeArquivo?: string): string {
   const limpo = String(tipoInformado ?? '').trim();
-  if (limpo) return limpo;
+  const normTipo = normalizarTextoAutomacao(limpo);
+  const normArq = normalizarTextoAutomacao(nomeArquivo || '');
 
-  const norm = normalizarTextoAutomacao(nomeArquivo || '');
-  if (norm.includes('das') || norm.includes('simples') || norm.includes('pgdas')) return 'Simples Nacional';
-  if (norm.includes('inss') || norm.includes('gps') || norm.includes('dctfweb')) return 'INSS';
-  if (norm.includes('fgts') || norm.includes('gfd')) return 'FGTS';
-  if (norm.includes('darf') || norm.includes('irrf') || norm.includes('pis') || norm.includes('cofins') || norm.includes('irpj') || norm.includes('csll')) return 'DARF';
-  if (norm.includes('iss')) return 'ISS';
-  if (norm.includes('icms') || norm.includes('dare') || norm.includes('gnre')) return 'ICMS';
+  // Regra obrigatória: separação de pasta combinada INSS+FGTS pelo nome do arquivo
+  if (normTipo.includes('inss') && normTipo.includes('fgts')) {
+    if (/^(inss|darf)\b/.test(normArq) || normArq.includes('inss') || normArq.includes('darf') || normArq.includes('dctfweb') || normArq.includes('gps')) {
+      return 'INSS';
+    }
+    if (/^(fgts|gfd)\b/.test(normArq) || normArq.includes('fgts') || normArq.includes('gfd')) {
+      return 'FGTS';
+    }
+    return 'INSS+FGTS';
+  }
+
+  if (normTipo) {
+    if (normTipo.includes('simples') || normTipo === 'das' || normTipo.includes('pgdas')) {
+      return 'Simples Nacional';
+    }
+    if (normTipo === 'inss' || normTipo.includes('dctfweb')) return 'INSS';
+    if (normTipo === 'fgts' || normTipo.includes('fgts')) return 'FGTS';
+    if (normTipo === 'darf') return 'DARF';
+    if (normTipo === 'iss' || normTipo === 'issqn') return 'ISS';
+    if (normTipo === 'icms') return 'ICMS';
+    return limpo;
+  }
+
+  if (normArq.includes('das') || normArq.includes('simples') || normArq.includes('pgdas')) return 'Simples Nacional';
+  if (normArq.includes('inss') || normArq.includes('gps') || normArq.includes('dctfweb')) return 'INSS';
+  if (normArq.includes('fgts') || normArq.includes('gfd')) return 'FGTS';
+  if (normArq.includes('darf') || normArq.includes('irrf') || normArq.includes('pis') || normArq.includes('cofins') || normArq.includes('irpj') || normArq.includes('csll')) return 'DARF';
+  if (normArq.includes('iss')) return 'ISS';
+  if (normArq.includes('icms') || normArq.includes('dare') || normArq.includes('gnre')) return 'ICMS';
   return 'Guia Fiscal';
 }
 

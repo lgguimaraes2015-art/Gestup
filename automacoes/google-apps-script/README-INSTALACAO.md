@@ -15,7 +15,7 @@ Este guia ativa o robô gratuito do Google Apps Script que monitora as pastas de
 ---
 
 ## Passo 2 — Criar o Projeto no Google Apps Script (1 min)
-1. Acesse [script.google.com](https://script.google.com) logado na conta Google que tem acesso à pasta **`Finup / Clientes`** no Drive e ao Gmail que enviará as guias.
+1. Acesse [script.google.com](https://script.google.com) logado na conta Google que tem acesso à pasta **`01 - CLIENTES`** no Meu Drive e ao Gmail que enviará as guias.
 2. Clique em **Novo projeto** e renomeie o projeto para **`GestUp - Vigia Drive e Guias`**.
 3. Apague o código padrão de `Código.gs` e cole **todo o conteúdo** do arquivo [`vigia-finup.gs`](./vigia-finup.gs).
 4. No topo do código, ajuste as três linhas abaixo:
@@ -37,7 +37,7 @@ Este guia ativa o robô gratuito do Google Apps Script que monitora as pastas de
    - Se aparecer *"O Google não verificou este app"*, clique em **Avançado** → **Acessar GestUp - Vigia Drive e Guias (não seguro)** → **Permitir** *(o script roda exclusivamente na sua própria conta Google)*.
 4. Confira o **Registro de execução** na parte inferior:
    - `✅ API GestUp conectada com sucesso!`
-   - `✅ Estrutura Google Drive validada: Finup / Clientes`
+   - `✅ Estrutura Google Drive validada: pasta raiz "01 - CLIENTES" encontrada em Meu Drive!`
    - `✅ Permissão Gmail ativa`
 
 ---
@@ -69,13 +69,16 @@ No menu lateral esquerdo do Apps Script, clique no ícone de **Relógio (Acionad
 O robô captura automaticamente qualquer `.pdf` salvo dentro da estrutura:
 
 ```text
-Finup / Clientes / [Nome do Cliente] / Impostos / [Tipo de Imposto] / [Ano 4 dígitos] / [Mês 1 ou 2 dígitos] / [Arquivo.pdf]
+01 - CLIENTES / [NOME DO CLIENTE] / IMPOSTO / [SIMPLES NACIONAL ou INSS+FGTS] / [AAAA] / [MMAAAA] / [PREFIXO] [MMAAAA].pdf
 ```
 
-**Exemplo real:**
+**Exemplos reais:**
 ```text
-Finup / Clientes / POWERSONG / Impostos / Simples Nacional / 2026 / 11 / DAS1126.pdf
+01 - CLIENTES / ADEGA LK / IMPOSTO / SIMPLES NACIONAL / 2026 / 112026 / DAS 112026.pdf
+01 - CLIENTES / ADEGA LK / IMPOSTO / INSS+FGTS / 2026 / 112026 / INSS 112026.pdf
+01 - CLIENTES / ADEGA LK / IMPOSTO / INSS+FGTS / 2026 / 112026 / FGTS 112026.pdf
 ```
+*(Pastas dentro de `01 - CLIENTES` sem subpasta `IMPOSTO`/`IMPOSTOS` — como `01 - Propostas comerciais`, `04 - ENCERRADOS`, `05 - DASMEI 2025` — são ignoradas automaticamente.)*
 
 ### Como funciona no dia a dia
 1. A equipe salva o PDF na pasta do cliente no Google Drive.

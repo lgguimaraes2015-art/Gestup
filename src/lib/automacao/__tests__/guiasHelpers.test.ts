@@ -10,7 +10,11 @@ import {
 import { Cliente, Tarefa } from '@/types';
 
 describe('Automação de Guias — Helpers Determinísticos', () => {
-  it('extrai competência MM/AAAA dos padrões clássicos (DAS1126, INSS1126, DARF1126, FGTS1126 e separadores)', () => {
+  it('extrai competência MM/AAAA dos padrões com espaço e 6 dígitos (MMAAAA) ou 4 dígitos (MMAA)', () => {
+    expect(extrairCompetenciaDeArquivo('DAS 112026.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('INSS 112026.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('FGTS 112026.pdf')?.competencia).toBe('11/2026');
+    expect(extrairCompetenciaDeArquivo('DAS112026.pdf')?.competencia).toBe('11/2026');
     expect(extrairCompetenciaDeArquivo('DAS1126.pdf')?.competencia).toBe('11/2026');
     expect(extrairCompetenciaDeArquivo('INSS1126.pdf')?.competencia).toBe('11/2026');
     expect(extrairCompetenciaDeArquivo('DARF1126.pdf')?.competencia).toBe('11/2026');
@@ -20,23 +24,46 @@ describe('Automação de Guias — Helpers Determinísticos', () => {
     expect(extrairCompetenciaDeArquivo('Guia_122026.pdf')?.competencia).toBe('12/2026');
   });
 
-  it('detecta divergência quando DAS1126.pdf é salvo na pasta 2026/10 e aprova quando em 2026/11', () => {
-    const divergente = verificarDivergenciaCompetencia({
+  it('valida dupla conferência com pasta AAAA / MMAAAA (112026) e detecta divergências', () => {
+    const okReal = verificarDivergenciaCompetencia({
+      nomeArquivo: 'DAS 112026.pdf',
+      pastaAno: '2026',
+      pastaMes: '112026'
+    });
+    expect(okReal.competencia).toBe('11/2026');
+    expect(okReal.alertaDivergencia).toBeNull();
+
+    const divergenteMmAaaa = verificarDivergenciaCompetencia({
+      nomeArquivo: 'DAS 112026.pdf',
+      pastaAno: '2026',
+      pastaMes: '102026'
+    });
+    expect(divergenteMmAaaa.competencia).toBe('11/2026');
+    expect(divergenteMmAaaa.alertaDivergencia).toContain('11/2026');
+    expect(divergenteMmAaaa.alertaDivergencia).toContain('2026/102026');
+
+    const divergenteAnoPasta = verificarDivergenciaCompetencia({
+      nomeArquivo: 'DAS 112026.pdf',
+      pastaAno: '2026',
+      pastaMes: '112025'
+    });
+    expect(divergenteAnoPasta.alertaDivergencia).toContain('112025');
+
+    const divergenteLegado = verificarDivergenciaCompetencia({
       nomeArquivo: 'DAS1126.pdf',
       pastaAno: '2026',
       pastaMes: '10 - Outubro'
     });
-    expect(divergente.competencia).toBe('11/2026');
-    expect(divergente.alertaDivergencia).toContain('11/2026');
-    expect(divergente.alertaDivergencia).toContain('2026/10');
+    expect(divergenteLegado.competencia).toBe('11/2026');
+    expect(divergenteLegado.alertaDivergencia).toContain('2026/10');
+  });
 
-    const conferido = verificarDivergenciaCompetencia({
-      nomeArquivo: 'DAS1126.pdf',
-      pastaAno: '2026',
-      pastaMes: 'Novembro'
-    });
-    expect(conferido.competencia).toBe('11/2026');
-    expect(conferido.alertaDivergencia).toBeNull();
+  it('separa corretamente a pasta INSS+FGTS pelo nome do arquivo e normaliza SIMPLES NACIONAL', () => {
+    expect(inferirTipoImposto('INSS+FGTS', 'INSS 112026.pdf')).toBe('INSS');
+    expect(inferirTipoImposto('INSS+FGTS', 'DARF 112026.pdf')).toBe('INSS');
+    expect(inferirTipoImposto('INSS+FGTS', 'FGTS 112026.pdf')).toBe('FGTS');
+    expect(inferirTipoImposto('SIMPLES NACIONAL', 'DAS 112026.pdf')).toBe('Simples Nacional');
+    expect(inferirTipoImposto('', 'DARF 112026.pdf')).toBe('DARF');
   });
 
   it('vincula cliente priorizando drive_pasta_nome antes do nome normalizado', () => {

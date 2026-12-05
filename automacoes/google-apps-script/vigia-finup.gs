@@ -4,11 +4,11 @@
  * ============================================================================
  * Cole este arquivo integralmente em https://script.google.com
  *
- * Estrutura monitorada no Google Drive:
- *   Finup / Clientes / [Nome do Cliente] / Impostos / [Tipo de Imposto] / [Ano 4 dígitos] / [Mês 1 ou 2 dígitos] / [Arquivo.pdf]
+ * Estrutura monitorada no Google Drive (Meu Drive):
+ *   01 - CLIENTES / [NOME DO CLIENTE] / IMPOSTO / [SIMPLES NACIONAL ou INSS+FGTS] / [AAAA] / [MMAAAA] / [PREFIXO] [MMAAAA].pdf
  *
  * Funções principais:
- *   1. testarConexao()            -> Valida URL, chave secreta, pasta Finup e cota Gmail (1 clique)
+ *   1. testarConexao()            -> Valida URL, chave secreta, pasta "01 - CLIENTES" e cota Gmail (1 clique)
  *   2. vigiarNovasGuias()         -> Acionador de tempo a cada 10 minutos
  *   3. dispararEmailsAprovados()  -> Acionador de tempo a cada 5 minutos
  * ============================================================================
@@ -22,10 +22,9 @@ var GESTUP_BASE_URL = 'https://SEU-GESTUP.vercel.app';
 // Mesma chave configurada em Settings -> Environment Variables -> AUTOMACAO_SECRET_KEY na Vercel
 var AUTOMACAO_SECRET_KEY = 'COLOQUE_SUA_CHAVE_SECRETA_AQUI';
 
-// Estrutura de pastas no Google Drive
-var PASTA_RAIZ_NOME = 'Finup';
-var SUBPASTA_CLIENTES = 'Clientes';
-var SUBPASTA_IMPOSTOS = 'Impostos';
+// Estrutura real de pastas no Google Drive (comparação case-insensitive e tolerante a espaços extras)
+var PASTA_RAIZ_CLIENTES = '01 - CLIENTES';
+var SUBPASTAS_IMPOSTO_ACEITAS = ['IMPOSTO', 'IMPOSTOS'];
 
 // Janela de varredura (em minutos) para arquivos modificados recentemente
 var JANELA_MINUTOS_BUSCA = 30;
@@ -338,24 +337,20 @@ function testarConexao() {
     throw new Error('❌ Falha na API GestUp (HTTP ' + resp.status + '): ' + resp.rawText);
   }
 
-  // 2. Testa permissão do Google Drive e existência de Finup / Clientes
-  var pastasRaiz = DriveApp.getFoldersByName(PASTA_RAIZ_NOME);
-  if (!pastasRaiz.hasNext()) {
-    Logger.log('⚠️ Pasta raiz "' + PASTA_RAIZ_NOME + '" não encontrada no seu Google Drive.');
+  // 2. Testa permissão do Google Drive e existência direta da pasta "01 - CLIENTES" em Meu Drive
+  var pastaClientes = buscarPastaPorNomeCaseInsensitive_(PASTA_RAIZ_CLIENTES);
+  if (!pastaClientes) {
+    Logger.log(
+      '⚠️ Pasta raiz "' +
+        PASTA_RAIZ_CLIENTES +
+        '" não encontrada no seu Google Drive (verifique o nome exato em Meu Drive).'
+    );
   } else {
-    var pastaRaiz = pastasRaiz.next();
-    var subClientes = pastaRaiz.getFoldersByName(SUBPASTA_CLIENTES);
-    if (subClientes.hasNext()) {
-      Logger.log('✅ Estrutura Google Drive validada: ' + PASTA_RAIZ_NOME + ' / ' + SUBPASTA_CLIENTES);
-    } else {
-      Logger.log(
-        '⚠️ Pasta "' +
-          PASTA_RAIZ_NOME +
-          '" encontrada, mas subpasta "' +
-          SUBPASTA_CLIENTES +
-          '" não foi localizada dentro dela.'
-      );
-    }
+    Logger.log(
+      '✅ Estrutura Google Drive validada: pasta raiz "' +
+        pastaClientes.getName() +
+        '" encontrada em Meu Drive!'
+    );
   }
 
   // 3. Verifica cota diária de envios do Gmail e alias EMAIL_REMETENTE
@@ -409,49 +404,74 @@ function limparCacheProcessados() {
 // ================================================================================
 
 /**
- * Sobe a árvore de pastas pais do arquivo até encontrar o padrão exato:
- *   Finup / Clientes / [Nome do Cliente] / Impostos / [Tipo de Imposto] / [Ano 4 dígitos] / [Mês 1 ou 2 dígitos]
+ * Sobe a árvore de pastas pais do arquivo até encontrar o padrão real do Drive:
+ *   01 - CLIENTES / [NOME DO CLIENTE] / IMPOSTO (ou IMPOSTOS) / [TIPO IMPOSTO] / [AAAA] / [MMAAAA ou MM]
+ * Pastas dentro de "01 - CLIENTES" que não possuem subpasta IMPOSTO (ex: 01 - Propostas comerciais,
+ * 04 - ENCERRADOS, 05 - DASMEI 2025) são ignoradas automaticamente.
  */
 function resolverEstruturaPastaGuia_(arquivo) {
   var caminhos = coletarCaminhosPastas_(arquivo, 9);
-  var raizNorm = normalizarTexto_(PASTA_RAIZ_NOME);
-  var clientesNorm = normalizarTexto_(SUBPASTA_CLIENTES);
-  var impostosNorm = normalizarTexto_(SUBPASTA_IMPOSTOS);
+  var clientesNorm = normalizarTexto_(PASTA_RAIZ_CLIENTES);
+  var impostosAceitosNorm = SUBPASTAS_IMPOSTO_ACEITAS.map(function (s) {
+    return normalizarTexto_(s);
+  });
 
   for (var i = 0; i < caminhos.length; i++) {
-    // caminho = [pastaRaiz, ..., pastaImediataDoArquivo]
+    // caminho = [..., pastaImediataDoArquivo]
     var segs = caminhos[i];
-    if (segs.length < 7) continue;
+    if (segs.length < 6) continue;
 
-    // Os últimos 7 segmentos precisam casar exatamente com:
-    // [0]=Finup, [1]=Clientes, [2]=Cliente, [3]=Impostos, [4]=TipoImposto, [5]=Ano(4d), [6]=Mes(1-2d)
-    var baseIdx = segs.length - 7;
-    var sRaiz = segs[baseIdx];
-    var sClientes = segs[baseIdx + 1];
-    var sClienteNome = segs[baseIdx + 2];
-    var sImpostos = segs[baseIdx + 3];
-    var sTipoImposto = segs[baseIdx + 4];
-    var sAno = segs[baseIdx + 5];
-    var sMes = segs[baseIdx + 6];
+    // Os últimos 6 segmentos precisam casar exatamente com:
+    // [0]=01 - CLIENTES, [1]=NOME DO CLIENTE, [2]=IMPOSTO(S), [3]=TIPO IMPOSTO, [4]=AAAA, [5]=MMAAAA ou MM
+    var baseIdx = segs.length - 6;
+    var sClientes = segs[baseIdx];
+    var sClienteNome = segs[baseIdx + 1];
+    var sImposto = segs[baseIdx + 2];
+    var sTipoImposto = segs[baseIdx + 3];
+    var sAno = segs[baseIdx + 4];
+    var sMes = segs[baseIdx + 5];
 
-    if (normalizarTexto_(sRaiz) !== raizNorm) continue;
     if (normalizarTexto_(sClientes) !== clientesNorm) continue;
-    if (normalizarTexto_(sImpostos) !== impostosNorm) continue;
-    if (!/^\d{4}$/.test(String(sAno).trim())) continue;
+    if (impostosAceitosNorm.indexOf(normalizarTexto_(sImposto)) === -1) continue;
 
-    // Aceita pasta mês com 1 ou 2 dígitos (ex: "1", "01", "11", "12")
+    var anoLimpo = String(sAno).trim();
+    if (!/^\d{4}$/.test(anoLimpo)) continue;
+
+    // Aceita pasta mês no formato MMAAAA (6 dígitos, ex: "112026", "012026") ou MM (1 ou 2 dígitos, ex: "1", "01", "11")
     var mesLimpo = String(sMes).trim();
-    if (!/^(0?[1-9]|1[0-2])$/.test(mesLimpo)) continue;
+    var ehMmAaaa = /^(0[1-9]|1[0-2])(20\d{2})$/.test(mesLimpo);
+    var ehMm = /^(0?[1-9]|1[0-2])$/.test(mesLimpo);
+    if (!ehMmAaaa && !ehMm) continue;
 
     return {
       pastaClienteNome: String(sClienteNome).trim(),
       tipoImposto: String(sTipoImposto).trim(),
-      pastaAno: String(sAno).trim(),
-      pastaMes: mesLimpo.length === 1 ? '0' + mesLimpo : mesLimpo,
+      pastaAno: anoLimpo,
+      pastaMes: ehMm && mesLimpo.length === 1 ? '0' + mesLimpo : mesLimpo,
       caminhoPasta: segs.slice(baseIdx).join(' / ')
     };
   }
 
+  return null;
+}
+
+/**
+ * Busca uma pasta no Meu Drive de forma case-insensitive e tolerante a espaços extras.
+ */
+function buscarPastaPorNomeCaseInsensitive_(nomeAlvo) {
+  // Tentativa rápida por nome exato
+  var exatas = DriveApp.getFoldersByName(nomeAlvo);
+  if (exatas.hasNext()) return exatas.next();
+
+  // Fallback case-insensitive / espaços extras na raiz do Meu Drive
+  var alvoNorm = normalizarTexto_(nomeAlvo);
+  var raizPastas = DriveApp.getRootFolder().getFolders();
+  while (raizPastas.hasNext()) {
+    var pasta = raizPastas.next();
+    if (normalizarTexto_(pasta.getName()) === alvoNorm) {
+      return pasta;
+    }
+  }
   return null;
 }
 
@@ -549,6 +569,7 @@ function normalizarTexto_(str) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/\s+/g, ' ')
     .trim();
 }
 

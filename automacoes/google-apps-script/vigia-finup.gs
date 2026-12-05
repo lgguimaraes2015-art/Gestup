@@ -31,7 +31,9 @@ var SUBPASTA_IMPOSTOS = 'Impostos';
 var JANELA_MINUTOS_BUSCA = 30;
 
 // Personalização do e-mail enviado aos clientes
-var REMETENTE_NOME = 'fin.up Consultoria';
+// Defina o alias/e-mail remetente configurado no Gmail (Configurações -> Contas e importação -> Enviar e-mail como)
+var EMAIL_REMETENTE = 'SEU_EMAIL_REMETENTE@seudominio.com.br';
+var REMETENTE_NOME = 'Finup Assessoria';
 var EMAIL_COPIA_INTERNA = ''; // Opcional: coloque um e-mail interno para receber cópia oculta (BCC)
 
 // Chave interna do PropertiesService para cache anti-reprocessamento
@@ -283,6 +285,9 @@ function dispararEmailsAprovados() {
           htmlBody: corpoHtml,
           attachments: [pdfBlob]
         };
+        if (EMAIL_REMETENTE && EMAIL_REMETENTE.trim() && EMAIL_REMETENTE.indexOf('SEU_EMAIL_REMETENTE') === -1) {
+          opcoesGmail.from = EMAIL_REMETENTE.trim();
+        }
         if (EMAIL_COPIA_INTERNA && EMAIL_COPIA_INTERNA.trim()) {
           opcoesGmail.bcc = EMAIL_COPIA_INTERNA.trim();
         }
@@ -353,9 +358,32 @@ function testarConexao() {
     }
   }
 
-  // 3. Verifica cota diária de envios do Gmail
+  // 3. Verifica cota diária de envios do Gmail e alias EMAIL_REMETENTE
   var cota = MailApp.getRemainingDailyQuota();
   Logger.log('✅ Permissão Gmail ativa | Cota restante hoje: ' + cota + ' e-mail(s).');
+
+  if (EMAIL_REMETENTE && EMAIL_REMETENTE.trim() && EMAIL_REMETENTE.indexOf('SEU_EMAIL_REMETENTE') === -1) {
+    var aliases = GmailApp.getAliases();
+    var contaAtiva = Session.getActiveUser().getEmail();
+    var alvoRemetente = EMAIL_REMETENTE.trim().toLowerCase();
+    var aliasEncontrado =
+      (contaAtiva && contaAtiva.toLowerCase() === alvoRemetente) ||
+      aliases.some(function (a) { return String(a).toLowerCase() === alvoRemetente; });
+
+    if (aliasEncontrado) {
+      Logger.log('✅ Remetente "' + EMAIL_REMETENTE.trim() + '" validado no Gmail (' + REMETENTE_NOME + ').');
+    } else {
+      Logger.log(
+        '⚠️ ATENÇÃO: EMAIL_REMETENTE "' +
+          EMAIL_REMETENTE.trim() +
+          '" não aparece em Gmail -> Enviar e-mail como. Aliases disponíveis: ' +
+          (aliases.length > 0 ? aliases.join(', ') : '(nenhum alias configurado)')
+      );
+    }
+  } else {
+    Logger.log('ℹ️ EMAIL_REMETENTE não personalizado — os envios sairão pelo e-mail principal da conta Google.');
+  }
+
   Logger.log('=== TUDO PRONTO! Pode ativar os acionadores de 10 min e 5 min. ===');
 }
 

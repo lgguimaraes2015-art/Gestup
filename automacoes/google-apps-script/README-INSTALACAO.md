@@ -18,12 +18,13 @@ Este guia ativa o robô gratuito do Google Apps Script que monitora as pastas de
 1. Acesse [script.google.com](https://script.google.com) logado na conta Google que tem acesso à pasta **`Finup / Clientes`** no Drive e ao Gmail que enviará as guias.
 2. Clique em **Novo projeto** e renomeie o projeto para **`GestUp - Vigia Drive e Guias`**.
 3. Apague o código padrão de `Código.gs` e cole **todo o conteúdo** do arquivo [`vigia-finup.gs`](./vigia-finup.gs).
-4. No topo do código, ajuste apenas as duas linhas abaixo:
+4. No topo do código, ajuste as três linhas abaixo:
    ```javascript
    var GESTUP_BASE_URL = 'https://SEU-DOMINIO-GESTUP.vercel.app';
    var AUTOMACAO_SECRET_KEY = 'MESMA_CHAVE_CONFIGURADA_NA_VERCEL';
+   var EMAIL_REMETENTE = 'guias@seudominio.com.br'; // alias configurado no Gmail ("Enviar e-mail como")
    ```
-   *(Opcional: preencha `EMAIL_COPIA_INTERNA` se quiser receber cópia oculta de todos os envios.)*
+   *(O nome exibido do remetente já está configurado como `'Finup Assessoria'`. Opcional: preencha `EMAIL_COPIA_INTERNA` se quiser receber cópia oculta de todos os envios.)*
 5. Clique em **Salvar** (`Ctrl + S`).
 
 ---

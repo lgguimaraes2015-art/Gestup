@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import {
   DPConfigPontoFuncionario,
@@ -184,6 +184,23 @@ export function FechamentoPontoView() {
       fechamentoAtivo.apuracoes[0]
     );
   }, [fechamentoAtivo, apuracaoSelecionadaId]);
+
+  // Auto-abre fechamento específico quando acessado via link direto do robô (?tab=fechamento-ponto&fechamento=<id>)
+  const deepLinkAplicadoRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || dpFechamentosPonto.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const fechId = params.get('fechamento');
+    if (!fechId || deepLinkAplicadoRef.current === fechId) return;
+    const alvo = dpFechamentosPonto.find(fp => fp.id === fechId);
+    if (alvo) {
+      deepLinkAplicadoRef.current = fechId;
+      setFechamentoAtivo(alvo);
+      setApuracaoSelecionadaId(alvo.apuracoes[0]?.id || '');
+      setAlteracoesNaoSalvas(false);
+      setSubTab('conferencia');
+    }
+  }, [dpFechamentosPonto]);
 
   // =================== HANDLERS DE IMPORTAÇÃO PONTOMAIS ===================
 

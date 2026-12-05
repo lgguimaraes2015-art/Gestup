@@ -1,0 +1,21 @@
+{
+  "name": "gestup-robo-pontomais",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Robô local (Windows + Playwright) para exportar Relatório de Jornada (.xlsx) do Pontomais e enviar para o GestUp",
+  "scripts": {
+    "start": "tsx index.ts",
+    "enviar-arquivo": "tsx index.ts --arquivo",
+    "instalar-navegador": "playwright install chromium",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "playwright": "^1.51.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

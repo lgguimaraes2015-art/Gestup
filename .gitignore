@@ -26,7 +26,13 @@ yarn-debug.log*
 yarn-error.log*
 
 # local env files
+.env
 .env*.local
+
+# automacoes locais (credenciais, downloads e dependencias do robo Windows)
+automacoes/robo-pontomais/.env
+automacoes/robo-pontomais/downloads/
+automacoes/robo-pontomais/node_modules/
 
 # vercel
 .vercel

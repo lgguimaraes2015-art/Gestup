@@ -1,5 +1,11 @@
 import { PoolClient } from 'pg';
-import { Cliente, Tarefa } from '@/types';
+import {
+  Cliente,
+  DPFechamentoPonto,
+  DPFeriado,
+  DPFuncionario,
+  Tarefa
+} from '@/types';
 
 /**
  * Lê a lista de clientes (`gestup_v2_clientes`) diretamente do `gestup_state` no PostgreSQL.
@@ -49,6 +55,73 @@ export async function salvarTarefasNoBanco(client: PoolClient, tarefas: Tarefa[]
        AND id NOT IN (
          SELECT id FROM gestup_state_history
          WHERE key = 'gestup_v2_tarefas'
+         ORDER BY saved_at DESC, id DESC
+         LIMIT 25
+       )`
+  );
+}
+
+/**
+ * Lê funcionários de DP (`gestup_v2_dp_funcionarios`) do `gestup_state`.
+ */
+export async function lerDPFuncionariosDoBanco(client: PoolClient): Promise<DPFuncionario[]> {
+  const res = await client.query<{ value: unknown }>(
+    `SELECT value FROM gestup_state WHERE key = 'gestup_v2_dp_funcionarios'`
+  );
+  const val = res.rows[0]?.value;
+  return Array.isArray(val) ? (val as DPFuncionario[]) : [];
+}
+
+/**
+ * Lê feriados customizados (`gestup_v2_dp_feriados`) do `gestup_state`.
+ */
+export async function lerDPFeriadosDoBanco(client: PoolClient): Promise<DPFeriado[]> {
+  const res = await client.query<{ value: unknown }>(
+    `SELECT value FROM gestup_state WHERE key = 'gestup_v2_dp_feriados'`
+  );
+  const val = res.rows[0]?.value;
+  return Array.isArray(val) ? (val as DPFeriado[]) : [];
+}
+
+/**
+ * Lê fechamentos de ponto (`gestup_v2_dp_fechamentos_ponto`) do `gestup_state`.
+ */
+export async function lerDPFechamentosPontoDoBanco(client: PoolClient): Promise<DPFechamentoPonto[]> {
+  const res = await client.query<{ value: unknown }>(
+    `SELECT value FROM gestup_state WHERE key = 'gestup_v2_dp_fechamentos_ponto'`
+  );
+  const val = res.rows[0]?.value;
+  return Array.isArray(val) ? (val as DPFechamentoPonto[]) : [];
+}
+
+/**
+ * Persiste `gestup_v2_dp_fechamentos_ponto` no `gestup_state` com histórico automático (25 versões).
+ */
+export async function salvarDPFechamentosPontoNoBanco(
+  client: PoolClient,
+  fechamentos: DPFechamentoPonto[]
+): Promise<void> {
+  const serialized = JSON.stringify(fechamentos);
+  await client.query(
+    `INSERT INTO gestup_state (key, value, updated_at)
+     VALUES ('gestup_v2_dp_fechamentos_ponto', $1::jsonb, NOW())
+     ON CONFLICT (key)
+     DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [serialized]
+  );
+
+  await client.query(
+    `INSERT INTO gestup_state_history (key, value, saved_at)
+     VALUES ('gestup_v2_dp_fechamentos_ponto', $1::jsonb, NOW())`,
+    [serialized]
+  );
+
+  await client.query(
+    `DELETE FROM gestup_state_history
+     WHERE key = 'gestup_v2_dp_fechamentos_ponto'
+       AND id NOT IN (
+         SELECT id FROM gestup_state_history
+         WHERE key = 'gestup_v2_dp_fechamentos_ponto'
          ORDER BY saved_at DESC, id DESC
          LIMIT 25
        )`

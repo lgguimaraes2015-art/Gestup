@@ -948,6 +948,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeModule, setActiveModule] = useState<'operacional' | 'crm' | 'automacoes' | 'configuracoes'>('operacional');
   const [activeTab, setActiveTab] = useState<string>('dashboard');
 
+  // Deep-link via URL (ex: /?tab=fechamento-ponto&fechamento=fp-robo-...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const tabsPermitidas = new Set([
+      'dashboard', 'tarefas', 'dp-sst', 'fechamento-ponto', 'clientes', 'declaracoes',
+      'central-envios', 'financeiro', 'radar-fiscal', 'crm-leads', 'crm-procedimentos',
+      'whatsapp', 'portal-cliente', 'colaboradores', 'configuracoes'
+    ]);
+    if (tabParam && tabsPermitidas.has(tabParam)) {
+      setActiveTab(tabParam);
+    }
+  }, []);
+
   const setUserRole = (role: UserRole) => {
     setUserRoleState(role);
     try {
@@ -1710,9 +1725,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       // 10. Perfil de Acesso & RBAC
       const savedRole = localStorage.getItem('gestup_user_role') as UserRole | null;
+      const temTabNaUrl =
+        typeof window !== 'undefined' &&
+        Boolean(new URLSearchParams(window.location.search).get('tab'));
       if (savedRole && (savedRole === 'admin_socio' || savedRole === 'operacional_dp' || savedRole === 'fiscal_contabil')) {
         setUserRoleState(savedRole);
-        if (savedRole === 'operacional_dp') {
+        if (savedRole === 'operacional_dp' && !temTabNaUrl) {
           setActiveTab('dp-sst');
           setActiveModule('operacional');
         }

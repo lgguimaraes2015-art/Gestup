@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calcularMesApuracaoDaCompetencia,
   encontrarTarefaCompativel,
   extrairCompetenciaDeArquivo,
   inferirTipoImposto,
@@ -142,8 +143,86 @@ describe('Automação de Guias — Helpers Determinísticos', () => {
 
     expect(encontrarTarefaCompativel(tarefas, 'cli-1', '11/2026', 'Simples Nacional')?.id).toBe('tar-1');
     expect(encontrarTarefaCompativel(tarefas, 'cli-1', '11/2026', 'INSS')?.id).toBe('tar-2');
-    expect(encontrarTarefaCompativel(tarefas, 'cli-1', '10/2026', 'Simples Nacional')).toBeNull();
+    expect(encontrarTarefaCompativel(tarefas, 'cli-1', '09/2026', 'Simples Nacional')).toBeNull();
     expect(inferirTipoImposto('', 'FGTS1126.pdf')).toBe('FGTS');
+  });
+
+  it('aplica regra contábil M+1 (guia 11/2026 -> tarefa 12/2026, 12/2026 -> 01/2027, 01/2027 -> 02/2027)', () => {
+    expect(calcularMesApuracaoDaCompetencia('11/2026')).toBe('12/2026');
+    expect(calcularMesApuracaoDaCompetencia('12/2026')).toBe('01/2027');
+    expect(calcularMesApuracaoDaCompetencia('01/2027')).toBe('02/2027');
+
+    // Caso real Amis: existem tarefas abertas em 11/2026 e em 12/2026 — guia ref. 11/2026 DEVE baixar a de 12/2026!
+    const tarefasAmis: Tarefa[] = [
+      {
+        id: 'amis-das-11',
+        titulo: 'Apuração Simples Nacional (DAS)',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Alta',
+        cliente_id: 'cli-amis',
+        cliente_nome: 'Amis',
+        responsavel: 'Guilherme',
+        data_prazo_legal: '2026-11-20',
+        data_prazo_meta: '2026-11-17',
+        categoria: 'Fiscal',
+        competencia: '11/2026',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-11-01'
+      },
+      {
+        id: 'amis-das-12',
+        titulo: 'Apuração Simples Nacional (DAS)',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Alta',
+        cliente_id: 'cli-amis',
+        cliente_nome: 'Amis',
+        responsavel: 'Guilherme',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-17',
+        categoria: 'Fiscal',
+        competencia: '12/2026',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-12-01'
+      },
+      {
+        id: 'amis-inss-12',
+        titulo: 'Guia INSS / DCTFWeb',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Alta',
+        cliente_id: 'cli-amis',
+        cliente_nome: 'Amis',
+        responsavel: 'Ygor',
+        data_prazo_legal: '2026-12-20',
+        data_prazo_meta: '2026-12-17',
+        categoria: 'Pessoal',
+        competencia: '12/2026',
+        tempo_gasto_minutos: 0,
+        created_at: '2026-12-01'
+      },
+      {
+        id: 'amis-das-01-2027',
+        titulo: 'Apuração Simples Nacional (DAS)',
+        tipo: 'Recorrente',
+        status: 'Pendente',
+        prioridade: 'Alta',
+        cliente_id: 'cli-amis',
+        cliente_nome: 'Amis',
+        responsavel: 'Guilherme',
+        data_prazo_legal: '2027-01-20',
+        data_prazo_meta: '2027-01-17',
+        categoria: 'Fiscal',
+        competencia: '01/2027',
+        tempo_gasto_minutos: 0,
+        created_at: '2027-01-01'
+      }
+    ];
+
+    expect(encontrarTarefaCompativel(tarefasAmis, 'cli-amis', '11/2026', 'Simples Nacional')?.id).toBe('amis-das-12');
+    expect(encontrarTarefaCompativel(tarefasAmis, 'cli-amis', '11/2026', 'INSS')?.id).toBe('amis-inss-12');
+    expect(encontrarTarefaCompativel(tarefasAmis, 'cli-amis', '12/2026', 'Simples Nacional')?.id).toBe('amis-das-01-2027');
   });
 
   it('casa tarefas com formatos variados de competência (2026-11, 112026, vencimento) e sinônimos amplos (SN, previdenci, INSS+FGTS)', () => {

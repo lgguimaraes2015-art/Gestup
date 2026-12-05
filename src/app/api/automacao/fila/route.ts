@@ -192,6 +192,7 @@ interface PatchFilaPayload {
   acao?:
     | 'vincular_cliente'
     | 'vincular_tarefa'
+    | 'reconciliar_tarefas'
     | 'aprovar_email'
     | 'marcar_whatsapp'
     | 'descartar'
@@ -483,6 +484,112 @@ export async function PATCH(req: NextRequest) {
 
         await client.query('COMMIT');
         return NextResponse.json({ ok: true, item: updRes.rows[0] }, { headers: NO_CACHE_HEADERS });
+      }
+
+      if (acao === 'reconciliar_tarefas') {
+        const [rowsRes, clientes, tarefas] = await Promise.all([
+          client.query<RowFilaDB>(
+            `SELECT * FROM automacao_fila_guias
+             WHERE status <> 'descartado'
+               AND cliente_id IS NOT NULL
+               AND (alerta_divergencia IS NULL OR alerta_divergencia = '')
+             ORDER BY created_at DESC
+             LIMIT 300`
+          ),
+          lerClientesDoBanco(client),
+          lerTarefasDoBanco(client)
+        ]);
+
+        const mapaClientes = new Map(clientes.map(c => [c.id, c]));
+        let vinculadas = 0;
+        let baixadas = 0;
+        let tarefasAlteradas = false;
+        const agoraIso = new Date().toISOString();
+        const hojeIso = agoraIso.slice(0, 10);
+
+        for (const row of rowsRes.rows) {
+          if (!row.cliente_id || !row.competencia) continue;
+
+          // Se já tem tarefa vinculada e concluída, mantém como está
+          const tarefaAtual = row.tarefa_id ? tarefas.find(t => t.id === row.tarefa_id) : undefined;
+          if (tarefaAtual && tarefaAtual.status === 'Concluída') continue;
+
+          const match = encontrarTarefaCompativel(
+            tarefas,
+            row.cliente_id,
+            row.competencia,
+            row.tipo_imposto
+          );
+          if (!match) continue;
+
+          const jaEnviadoEmail = Boolean(
+            row.enviado_em || row.status === 'enviado_email' || row.status === 'concluido'
+          );
+          const jaEnviadoWhats = Boolean(row.whatsapp_enviado_em || row.status === 'enviado_whatsapp');
+          const cli = mapaClientes.get(row.cliente_id);
+
+          const idx = tarefas.findIndex(t => t.id === match.id);
+          if (idx >= 0) {
+            const atual = tarefas[idx];
+            const anexosAtuais = Array.isArray(atual.arquivos_anexos) ? atual.arquivos_anexos : [];
+            const jaAnexado = anexosAtuais.some(a => a.url === row.drive_file_url);
+            const deveConcluir = jaEnviadoEmail || jaEnviadoWhats;
+
+            tarefas[idx] = {
+              ...atual,
+              status: deveConcluir ? 'Concluída' : 'Aguardando Envio',
+              data_conclusao: deveConcluir ? atual.data_conclusao || hojeIso : atual.data_conclusao,
+              eh_pagamento: true,
+              guia_pagamento: {
+                ...(atual.guia_pagamento || {
+                  data_vencimento: atual.data_prazo_legal || '',
+                  enviado_email: jaEnviadoEmail,
+                  enviado_whatsapp: jaEnviadoWhats,
+                  data_envio: deveConcluir ? agoraIso : ''
+                }),
+                arquivo_nome: row.nome_arquivo,
+                arquivo_url: row.drive_file_url,
+                enviado_email: atual.guia_pagamento?.enviado_email || jaEnviadoEmail,
+                enviado_whatsapp: atual.guia_pagamento?.enviado_whatsapp || jaEnviadoWhats,
+                email_destinatario: cli?.email || atual.guia_pagamento?.email_destinatario,
+                telefone_destinatario:
+                  cli?.whatsapp || cli?.telefone || atual.guia_pagamento?.telefone_destinatario
+              },
+              arquivos_anexos: jaAnexado
+                ? anexosAtuais
+                : [
+                    ...anexosAtuais,
+                    {
+                      id: `drive-${row.drive_file_id}`,
+                      nome: row.nome_arquivo,
+                      url: row.drive_file_url,
+                      data_upload: agoraIso
+                    }
+                  ]
+            };
+
+            tarefasAlteradas = true;
+            if (deveConcluir) baixadas++;
+          }
+
+          if (row.tarefa_id !== match.id) {
+            await client.query(
+              `UPDATE automacao_fila_guias SET tarefa_id = $1, updated_at = NOW() WHERE id = $2`,
+              [match.id, row.id]
+            );
+            vinculadas++;
+          }
+        }
+
+        if (tarefasAlteradas) {
+          await salvarTarefasNoBanco(client, tarefas);
+        }
+
+        await client.query('COMMIT');
+        return NextResponse.json(
+          { ok: true, vinculadas, baixadas },
+          { headers: NO_CACHE_HEADERS }
+        );
       }
 
       if (acao === 'marcar_whatsapp') {

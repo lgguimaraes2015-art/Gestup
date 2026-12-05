@@ -3,7 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import { AutomacaoFilaGuia } from '@/types';
-import { montarLinkWhatsAppGuia } from '@/lib/automacao/guiasHelpers';
+import {
+  calcularMesApuracaoDaCompetencia,
+  montarLinkWhatsAppGuia
+} from '@/lib/automacao/guiasHelpers';
 import { EmailTemplatesEditor } from '@/components/automacao/EmailTemplatesEditor';
 import {
   AlertCircle,
@@ -268,6 +271,23 @@ export function CentralEnviosView() {
     void sincronizarDaNuvem();
   };
 
+  const handleReconciliarTarefas = async () => {
+    const resp = await executarPatchFila({ acao: 'reconciliar_tarefas' });
+    if (!resp.ok) {
+      mostrarToast(resp.data?.error || 'Erro ao reconciliar tarefas.', 'erro');
+      return;
+    }
+    const vinc = Number(resp.data?.vinculadas || 0);
+    const baix = Number(resp.data?.baixadas || 0);
+    mostrarToast(
+      vinc > 0 || baix > 0
+        ? `Reconciliação concluída: ${vinc} guia(s) vinculada(s) e ${baix} tarefa(s) baixada(s) (regra M+1)!`
+        : 'Todas as guias elegíveis já estão reconciliadas com as tarefas do mês de apuração.'
+    );
+    await carregarFila();
+    void sincronizarDaNuvem();
+  };
+
   const handleEnviarItemUnicoParaFilaEmail = (item: AutomacaoFilaGuia) => {
     if (!item.cliente_id) {
       mostrarToast(`Vincule um cliente antes de enviar "${item.nome_arquivo}" para a fila de e-mail.`, 'erro');
@@ -458,6 +478,17 @@ export function CentralEnviosView() {
             >
               <Code2 className="w-4 h-4 text-sky-300" />
               <span>{mostrarGuiaIntegracao ? 'Ocultar Endpoints' : 'Endpoints Apps Script'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleReconciliarTarefas()}
+              disabled={acaoBusy}
+              title="Vincula guias já importadas às tarefas do mês de apuração (ex: competência 11/2026 -> tarefa 12/2026) e dá baixa nas já enviadas"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold transition-all disabled:opacity-60"
+            >
+              <Link2 className="w-4 h-4 text-amber-300" />
+              <span>Reconciliar Tarefas</span>
             </button>
 
             <button
@@ -850,13 +881,24 @@ export function CentralEnviosView() {
                   const mostrandoSelectTarefa = editandoTarefaId === item.id;
                   const temWhats = Boolean(item.cliente_whatsapp && item.cliente_whatsapp.replace(/\D/g, '').length >= 10);
 
+                  const mesApuracaoEsperado = calcularMesApuracaoDaCompetencia(item.competencia);
                   const tarefasDoClienteAbertas = item.cliente_id
                     ? tarefas
                         .filter(t => t.cliente_id === item.cliente_id && t.status !== 'Concluída')
                         .sort((a, b) => {
-                          const aMatch = a.competencia === item.competencia ? 0 : 1;
-                          const bMatch = b.competencia === item.competencia ? 0 : 1;
-                          return aMatch - bMatch || a.titulo.localeCompare(b.titulo);
+                          const aRank =
+                            a.competencia === mesApuracaoEsperado
+                              ? 0
+                              : a.competencia === item.competencia
+                              ? 1
+                              : 2;
+                          const bRank =
+                            b.competencia === mesApuracaoEsperado
+                              ? 0
+                              : b.competencia === item.competencia
+                              ? 1
+                              : 2;
+                          return aRank - bRank || a.titulo.localeCompare(b.titulo);
                         })
                     : [];
 

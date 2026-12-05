@@ -394,7 +394,16 @@ export function normalizarCompetenciaGenerica(valor?: string | null): Competenci
   return null;
 }
 
-function competenciaMesSeguinte(comp: CompetenciaExtraida): string {
+/**
+ * Regra contábil de apuração por competência no GestUp:
+ * As obrigações/tarefas são lançadas no MÊS DE APURAÇÃO/ENTREGA (M+1).
+ * Ex.: guia de competência 11/2026 -> obrigação em 12/2026;
+ *      guia de competência 12/2026 -> obrigação em 01/2027;
+ *      guia de competência 01/2027 -> obrigação em 02/2027.
+ */
+export function calcularMesApuracaoDaCompetencia(competenciaGuia?: string | null): string | null {
+  const comp = normalizarCompetenciaGenerica(competenciaGuia);
+  if (!comp) return null;
   const m = parseInt(comp.mes, 10);
   const a = parseInt(comp.ano, 10);
   if (m === 12) return `01/${a + 1}`;
@@ -412,9 +421,13 @@ function textoContemPalavraChave(textoNorm: string, kw: string): boolean {
 }
 
 /**
- * Procura em gestup_v2_tarefas uma tarefa em aberto compatível com cliente_id, competência e tipo_imposto.
- * - Aceita competência da tarefa nos formatos 11/2026, 2026-11, 112026 ou mês/ano da data de vencimento/referência.
- * - Usa sinônimos amplos (Simples/DAS/PGDAS/SN, INSS/DCTFWeb/GPS/Previdenci/INSS+FGTS, FGTS/SEFIP/INSS+FGTS).
+ * Procura em gestup_v2_tarefas uma tarefa em aberto compatível com cliente_id, competência da guia e tipo_imposto.
+ *
+ * REGRA CONTÁBIL OBRIGATÓRIA (Mês de Apuração = Competência + 1 mês):
+ * - Guia ref. 11/2026 (ex: DAS 112026.pdf) -> busca PRIORITARIAMENTE a obrigação lançada em 12/2026.
+ * - Guia ref. 12/2026 -> busca PRIORITARIAMENTE a obrigação lançada em 01/2027.
+ * - Guia ref. 01/2027 -> busca PRIORITARIAMENTE a obrigação lançada em 02/2027.
+ * - Somente se não houver tarefa em M+1, aceita fallback na própria competência M.
  */
 export function encontrarTarefaCompativel(
   tarefas: Tarefa[],
@@ -424,9 +437,10 @@ export function encontrarTarefaCompativel(
 ): Tarefa | null {
   if (!clienteId || !competencia || !tipoImposto) return null;
 
-  const compAlvo = normalizarCompetenciaGenerica(competencia);
-  if (!compAlvo) return null;
-  const compVencimentoSeguinte = competenciaMesSeguinte(compAlvo);
+  const compGuia = normalizarCompetenciaGenerica(competencia);
+  if (!compGuia) return null;
+  const mesApuracaoEsperado = calcularMesApuracaoDaCompetencia(compGuia.competencia);
+  if (!mesApuracaoEsperado) return null;
 
   const normImposto = normalizarTextoAutomacao(tipoImposto);
   const palavrasChaveEspecificas = new Set<string>([normImposto]);
@@ -453,15 +467,21 @@ export function encontrarTarefaCompativel(
   let melhorScore = 0;
 
   for (const tarefa of abertasDoCliente) {
-    // 1. Avalia match de competência (campo competencia -> data vencimento/referência)
+    // 1. Avalia match de competência PRIORIZANDO M+1 (mês em que a obrigação é apurada/lançada no GestUp)
     let scoreComp = 0;
     const compTarefa = normalizarCompetenciaGenerica(tarefa.competencia);
+
     if (compTarefa) {
-      if (compTarefa.competencia === compAlvo.competencia) {
-        scoreComp = 30;
+      if (compTarefa.competencia === mesApuracaoEsperado) {
+        // Match exato com o mês de apuração (ex: guia 11/2026 -> tarefa 12/2026)
+        scoreComp = 50;
+      } else if (compTarefa.competencia === compGuia.competencia) {
+        // Fallback secundário (caso alguma tarefa manual tenha sido cadastrada com o próprio mês da competência)
+        scoreComp = 15;
       }
     }
 
+    // Fallback pela data de vencimento / prazo legal (ex: vencimento em 20/12/2026 -> mês apuração 12/2026)
     if (scoreComp === 0) {
       const datasRef = [
         tarefa.data_prazo_legal,
@@ -471,11 +491,10 @@ export function encontrarTarefaCompativel(
       for (const dt of datasRef) {
         const compDt = normalizarCompetenciaGenerica(dt);
         if (!compDt) continue;
-        if (compDt.competencia === compAlvo.competencia) {
-          scoreComp = Math.max(scoreComp, 20);
-        } else if (compDt.competencia === compVencimentoSeguinte && !compTarefa) {
-          // Somente usa mês seguinte do vencimento quando a tarefa não tem competência explícita diferente
-          scoreComp = Math.max(scoreComp, 15);
+        if (compDt.competencia === mesApuracaoEsperado) {
+          scoreComp = Math.max(scoreComp, 40);
+        } else if (compDt.competencia === compGuia.competencia && !compTarefa) {
+          scoreComp = Math.max(scoreComp, 10);
         }
       }
     }

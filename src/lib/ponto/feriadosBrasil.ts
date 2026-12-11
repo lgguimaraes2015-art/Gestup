@@ -93,3 +93,39 @@ export function buscarFeriadoNaData(
 
   return gerarFeriadosNacionaisBrasil(ano).find(f => f.data === dataIso);
 }
+
+/**
+ * Calcula exatamente os Dias Úteis e Domingos/Feriados de um mês civil (Lei 605/1949 Art. 7º e Súmula 172 TST)
+ * para apuração matemática do DSR do horista e reflexo de DSR sobre horas extras/noturno.
+ * Nota trabalhista: Sábado é contado como dia útil para efeito de divisor de DSR (jurisprudência consolidada TST).
+ */
+export function calcularCalendarioDSRMes(
+  ano: number,
+  mes: number, // 1..12
+  feriadosCustom: DPFeriado[] = [],
+  empresaId?: string
+): { diasUteis: number; domingosEFeriados: number; totalDiasMes: number } {
+  const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+  const feriadosAno = obterFeriadosAplicaveis(ano, feriadosCustom, empresaId);
+  const setFeriados = new Set(feriadosAno.map(f => f.data));
+
+  let diasUteis = 0;
+  let domingosEFeriados = 0;
+
+  for (let dia = 1; dia <= ultimoDia; dia++) {
+    const dt = new Date(Date.UTC(ano, mes - 1, dia));
+    const diaSem = dt.getUTCDay(); // 0 = Domingo
+    const iso = `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    if (diaSem === 0 || setFeriados.has(iso)) {
+      domingosEFeriados++;
+    } else {
+      diasUteis++;
+    }
+  }
+
+  return {
+    diasUteis: Math.max(1, diasUteis),
+    domingosEFeriados,
+    totalDiasMes: ultimoDia
+  };
+}

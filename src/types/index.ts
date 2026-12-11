@@ -893,8 +893,30 @@ export interface DPDiarioBordo {
 // ================= MÓDULO DE FECHAMENTO DE PONTO (PONTOMAIS / CLT / HORISTAS) =================
 
 export type DPTipoJornadaPonto = 'horista_flexivel' | 'mensalista_fixa';
+export type DPEscalaPonto =
+  | 'horista_flexivel'
+  | 'horista_8h'
+  | '5x2_fixa'
+  | '5x2_rotativa'
+  | '6x1_fixa'
+  | '6x1_rotativa'
+  | '12x36';
 export type DPBaseCalculoVR = 'bruto' | 'liquido';
 export type DPStatusFechamentoPonto = 'Rascunho' | 'Em Conferência' | 'Fechado';
+
+/**
+ * Meta diária em minutos inteiros por dia da semana (0=Dom, 1=Seg, ..., 6=Sáb).
+ * Valor 0 indica dia de folga da escala (DSR ou folga compensada).
+ */
+export interface DPGradeSemanalMinutos {
+  0: number;
+  1: number;
+  2: number;
+  3: number;
+  4: number;
+  5: number;
+  6: number;
+}
 
 export interface DPRegraVR {
   ativo: boolean;
@@ -936,6 +958,16 @@ export interface DPConfigPontoFuncionario {
   regra_vr: DPRegraVR;
   regra_he: DPRegraHE;
   adicional_noturno: DPRegraAdicionalNoturno;
+  // Extensão de Escalas CLT, Folgas Semanais, Intrajornada e DSR (campos opcionais retrocompatíveis)
+  escala_tipo?: DPEscalaPonto;
+  grade_semanal_minutos?: DPGradeSemanalMinutos; // Usado em escalas fixas (5x2_fixa, 6x1_fixa)
+  folgas_minimas_semana?: number; // Ex: 2 na 5x2, 1 na 6x1/horista
+  carga_semanal_minutos?: number; // Ex: 2640 (44h), 2400 (40h), 2160 (36h)
+  fator_he_folga_compensada?: 50 | 100; // Ex: Sábado trabalhado na 5x2 (50% ou 100% conforme CCT)
+  setimo_dia_he_100?: boolean; // OJ 410 SDI-1 TST: 7º dia consecutivo sem folga vai para HE 100%
+  intervalo_minimo_acima_6h_min?: number; // Art. 71 CLT: 60 min (ou 30 min com CCT/ACT - Art. 611-A, III)
+  calcular_dsr_horista?: boolean; // Lei 605/49 Art. 7º: DSR separado sobre horas normais de horista
+  calcular_reflexo_dsr_he?: boolean; // Súmula 172 TST: reflexo de DSR sobre HE e Adicional Noturno
 }
 
 export interface DPFeriado {
@@ -963,12 +995,33 @@ export interface PontoAlertaDia {
     | 'BATIDA_IMPAR'
     | 'INTERJORNADA_CURTA'
     | 'JORNADA_ACIMA_10H'
+    | 'INTRAJORNADA_SUPRIMIDA'
+    | 'SETIMO_DIA_CONSECUTIVO'
+    | 'FOLGA_TRABALHADA'
+    | 'FALTA_DIA_UTIL'
+    | 'FOLGAS_SEMANAIS_INSUFICIENTES'
     | 'CASO_LIMITE_VR'
     | 'HORARIO_COMBINADO'
     | 'FERIADO_TRABALHADO'
     | 'DIVERGENCIA_PONTOMAIS';
   titulo: string;
   detalhe: string;
+}
+
+export interface PontoSemanaAuditoria {
+  semana_inicio: string; // YYYY-MM-DD (Segunda ou 1º dia presente)
+  semana_fim: string; // YYYY-MM-DD (Domingo ou último dia presente)
+  label: string; // Ex: "02/11 a 08/11"
+  dias_no_periodo: number;
+  dias_trabalhados: number;
+  folgas_cumpridas: number;
+  folgas_exigidas: number;
+  total_liquido_min: number;
+  carga_semanal_meta_min: number;
+  teve_falta: boolean;
+  folga_insuficiente: boolean;
+  teve_setimo_dia: boolean;
+  alerta_resumo?: string;
 }
 
 export interface PontoAjusteManual {
@@ -996,6 +1049,10 @@ export interface PontoDiaApurado {
   eh_domingo: boolean;
   eh_feriado: boolean;
   feriado_nome?: string;
+  tipo_dia?: 'util' | 'folga_escala' | 'dsr' | 'feriado';
+  meta_dia_min?: number;
+  intrajornada_suprimida_min?: number;
+  dias_consecutivos_trabalhados?: number;
   batidas_efetivas: string[];
   batida_impar: boolean;
   tempo_bruto_min: number;
@@ -1037,6 +1094,16 @@ export interface PontoResumoFinanceiro {
   qtd_alertas_criticos: number;
   qtd_alertas_atencao: number;
   qtd_divergencias_pontomais: number;
+  // Auditoria Trabalhista, DSR (Lei 605/49 + Súmula 172 TST) e Semanas
+  dias_uteis_mes?: number;
+  domingos_feriados_mes?: number;
+  valor_dsr_normais?: number; // DSR separado de horista sobre horas normais
+  valor_dsr_reflexo?: number; // Reflexo de DSR sobre HE 50%, HE 100% e Adic. Noturno
+  total_intrajornada_suprimida_min?: number; // Art. 71 §4º CLT
+  passivo_intrajornada_estimado?: number; // Alerta de risco trabalhista (não somado à folha normal)
+  domingos_trabalhados_mes?: number;
+  domingos_folgados_mes?: number;
+  semanas_auditoria?: PontoSemanaAuditoria[];
 }
 
 export interface PontoApuracaoFuncionario {

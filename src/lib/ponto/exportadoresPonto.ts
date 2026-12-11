@@ -9,6 +9,7 @@ import {
 import {
   formatarDataBR,
   formatarMinutosParaHHMM,
+  obterLabelEscalaPonto,
   obterNomeDiaSemanaCurto
 } from './timeUtils';
 
@@ -71,17 +72,20 @@ export function exportarRelatorioPontoPDF(params: {
   doc.text(`Cargo: ${cargoTxt}   |   CPF: ${cpfTxt}   |   Valor-Hora Base: ${fmtBRL(apuracao.resumo.valor_hora_base)}`, margin + 4, y + 11.5);
 
   const cfg = apuracao.config_aplicada;
-  const regraJornada =
-    cfg.tipo_jornada === 'horista_flexivel' ? 'Horista Flexível (Batida Real)' : 'Mensalista / Grade Fixa';
+  const regraJornada = obterLabelEscalaPonto(cfg.escala_tipo);
   const regraVr = cfg.regra_vr.ativo
     ? `VR > ${formatarMinutosParaHHMM(cfg.regra_vr.gatilho_minutos)} (${cfg.regra_vr.base_calculo === 'bruto' ? 'Bruto' : 'Líquido'}${cfg.regra_vr.aplicar_tolerancia_clt_vr ? ' c/ Tol. CLT' : ''}) • ${fmtBRL(cfg.regra_vr.valor_unitario)}`
     : 'VR Desativado';
   doc.text(
-    `Regime: ${regraJornada}  |  Meta Diária: ${formatarMinutosParaHHMM(cfg.jornada_diaria_minutos)}  |  Pausa: ${cfg.pausa_padrao_minutos} min  |  Tol. CLT: ${cfg.tolerancia_clt_ativa ? 'Ativa' : 'Inativa'}`,
+    `Escala: ${regraJornada}  |  Meta: ${formatarMinutosParaHHMM(cfg.jornada_diaria_minutos)}  |  Folgas: ${cfg.folgas_minimas_semana ?? 1}/sem  |  Pausa: ${cfg.pausa_padrao_minutos} min`,
     margin + 4,
     y + 16.5
   );
-  doc.text(`Benefício VR: ${regraVr}  |  HE: ${cfg.regra_he.percentual_he_1}% / ${cfg.regra_he.percentual_he_2}%`, margin + 4, y + 21);
+  doc.text(
+    `Benefício VR: ${regraVr}  |  HE: ${cfg.regra_he.percentual_he_1}% / ${cfg.regra_he.percentual_he_2}%  |  Tol. CLT: ${cfg.tolerancia_clt_ativa ? 'Ativa' : 'Inativa'}`,
+    margin + 4,
+    y + 21
+  );
   y += 27;
 
   // 3. Tabela Dia a Dia
@@ -168,15 +172,17 @@ export function exportarRelatorioPontoPDF(params: {
   });
 
   // 4. Quadro de Totais & Prévia Financeira
-  if (y > 225) {
+  if (y > 215) {
     doc.addPage();
     y = 16;
   }
   y += 4;
   const r = apuracao.resumo;
+  const temIntrajornadaSuprimida = (r.total_intrajornada_suprimida_min || 0) > 0;
+  const alturaBox = temIntrajornadaSuprimida ? 46 : 40;
   doc.setFillColor(235, 242, 255);
   doc.setDrawColor(191, 219, 254);
-  doc.roundedRect(margin, y, contentWidth, 34, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentWidth, alturaBox, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
@@ -189,44 +195,71 @@ export function exportarRelatorioPontoPDF(params: {
   doc.text(
     `Horas Normais: ${formatarMinutosParaHHMM(r.total_normais_min)} (${fmtBRL(r.valor_normais)})`,
     margin + 4,
-    y + 13
+    y + 12.5
   );
   doc.text(
     `HE ${cfg.regra_he.percentual_he_1}%: ${formatarMinutosParaHHMM(r.total_he_50_min)} (${fmtBRL(r.valor_he_50)})`,
     margin + 72,
-    y + 13
+    y + 12.5
   );
   doc.text(
     `HE ${cfg.regra_he.percentual_he_2}%: ${formatarMinutosParaHHMM(r.total_he_100_min)} (${fmtBRL(r.valor_he_100)})`,
     margin + 132,
-    y + 13
+    y + 12.5
   );
 
   doc.text(
     `Adic. Noturno: ${formatarMinutosParaHHMM(r.total_noturno_min)} (${fmtBRL(r.valor_noturno)})`,
     margin + 4,
-    y + 19.5
+    y + 18.5
   );
   doc.text(
     `Faltas/Atrasos: ${formatarMinutosParaHHMM(r.total_faltas_min)} (-${fmtBRL(r.valor_desconto_faltas)})`,
     margin + 72,
-    y + 19.5
+    y + 18.5
   );
   doc.text(
     `Vales-Refeição: ${r.total_vrs} un. (${fmtBRL(r.valor_vr_total)})`,
     margin + 132,
-    y + 19.5
+    y + 18.5
+  );
+
+  doc.text(
+    `DSR Horista (Lei 605/49): ${fmtBRL(r.valor_dsr_normais || 0)}`,
+    margin + 4,
+    y + 24.5
+  );
+  doc.text(
+    `Reflexo DSR HE/Not. (Súm. 172): ${fmtBRL(r.valor_dsr_reflexo || 0)}`,
+    margin + 72,
+    y + 24.5
+  );
+  doc.text(
+    `Dom. Folgados/Trab.: ${r.domingos_folgados_mes ?? '-'} / ${r.domingos_trabalhados_mes ?? '-'}`,
+    margin + 132,
+    y + 24.5
   );
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(0, 150, 68);
   doc.text(
-    `Prévia Total Estimada (Horas + Adicionais + VR - Faltas): ${fmtBRL(r.valor_total_estimado)}`,
+    `Prévia Total Estimada (Horas + DSR + Adicionais + VR - Faltas): ${fmtBRL(r.valor_total_estimado)}`,
     margin + 4,
-    y + 28.5
+    y + 33
   );
-  y += 40;
+
+  if (temIntrajornadaSuprimida) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(185, 28, 28);
+    doc.text(
+      `ALERTA PASSIVO (Art. 71 §4º CLT — informativo, fora do total): Intrajornada suprimida ${formatarMinutosParaHHMM(r.total_intrajornada_suprimida_min || 0)} | Indenização est. (+50%): ${fmtBRL(r.passivo_intrajornada_estimado || 0)}`,
+      margin + 4,
+      y + 41
+    );
+  }
+  y += alturaBox + 6;
 
   // 5. Log de Ajustes Manuais Auditáveis (se houver)
   const ajustes = apuracao.dias_importados.filter(d => d.ajuste_manual);
@@ -290,33 +323,40 @@ export function exportarFechamentoPontoExcel(fechamento: DPFechamentoPonto) {
     Competência: fechamento.competencia,
     Status: fechamento.status,
     Colaborador: ap.funcionario_nome,
-    'Tipo Jornada': ap.config_aplicada.tipo_jornada === 'horista_flexivel' ? 'Horista Flexível' : 'Mensalista Fixa',
+    'Escala CLT': obterLabelEscalaPonto(ap.config_aplicada.escala_tipo),
     'Dias Trabalhados': ap.resumo.total_dias_trabalhados,
+    'Dom. Folgados': ap.resumo.domingos_folgados_mes ?? 0,
+    'Dom. Trabalhados': ap.resumo.domingos_trabalhados_mes ?? 0,
     'Valor-Hora (R$)': ap.resumo.valor_hora_base,
     'Horas Normais': formatarMinutosParaHHMM(ap.resumo.total_normais_min),
     'HE 50%': formatarMinutosParaHHMM(ap.resumo.total_he_50_min),
     'HE 100%': formatarMinutosParaHHMM(ap.resumo.total_he_100_min),
     'Adicional Noturno': formatarMinutosParaHHMM(ap.resumo.total_noturno_min),
     'Faltas / Atrasos': formatarMinutosParaHHMM(ap.resumo.total_faltas_min),
+    'Intrajornada Suprimida': formatarMinutosParaHHMM(ap.resumo.total_intrajornada_suprimida_min || 0),
     'Qtd VRs': ap.resumo.total_vrs,
     'Vlr Normais (R$)': ap.resumo.valor_normais,
+    'DSR Horista (R$)': ap.resumo.valor_dsr_normais || 0,
     'Vlr HE 50% (R$)': ap.resumo.valor_he_50,
     'Vlr HE 100% (R$)': ap.resumo.valor_he_100,
     'Vlr Noturno (R$)': ap.resumo.valor_noturno,
+    'Reflexo DSR HE/Not. (R$)': ap.resumo.valor_dsr_reflexo || 0,
     'Desc. Faltas (R$)': ap.resumo.valor_desconto_faltas,
     'Vlr VR Total (R$)': ap.resumo.valor_vr_total,
     'Total Estimado (R$)': ap.resumo.valor_total_estimado,
+    'Passivo Intrajornada Est. (R$)': ap.resumo.passivo_intrajornada_estimado || 0,
     'Alertas Críticos': ap.resumo.qtd_alertas_criticos,
     'Divergências Pontomais Corrigidas': ap.resumo.qtd_divergencias_pontomais
   }));
 
   const wsResumo = XLSX.utils.json_to_sheet(linhasResumo);
   wsResumo['!cols'] = [
-    { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 28 }, { wch: 18 },
-    { wch: 14 }, { wch: 14 }, { wch: 13 }, { wch: 10 }, { wch: 10 },
-    { wch: 16 }, { wch: 15 }, { wch: 9 }, { wch: 15 }, { wch: 14 },
-    { wch: 14 }, { wch: 14 }, { wch: 15 }, { wch: 15 }, { wch: 18 },
-    { wch: 14 }, { wch: 24 }
+    { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 28 }, { wch: 30 },
+    { wch: 14 }, { wch: 13 }, { wch: 15 }, { wch: 14 }, { wch: 13 },
+    { wch: 10 }, { wch: 10 }, { wch: 16 }, { wch: 15 }, { wch: 20 },
+    { wch: 9 }, { wch: 15 }, { wch: 15 }, { wch: 14 }, { wch: 14 },
+    { wch: 14 }, { wch: 20 }, { wch: 15 }, { wch: 15 }, { wch: 18 },
+    { wch: 24 }, { wch: 14 }, { wch: 24 }
   ];
   XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo Folha');
 

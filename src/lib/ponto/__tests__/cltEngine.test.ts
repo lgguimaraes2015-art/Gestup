@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { DPConfigPontoFuncionario, PontoDiaImportado } from '@/types';
 import { apurarCompetenciaFuncionario, apurarDiaCLT } from '../cltEngine';
 import { parseCSVTextoPontomais, conciliarColaboradorAutomatico } from '../pontomaisParser';
-import { formatarMinutosParaHHMM } from '../timeUtils';
+import { criarPresetEscalaPonto, formatarMinutosParaHHMM } from '../timeUtils';
+import { calcularCalendarioDSRMes } from '../feriadosBrasil';
 
 /**
  * Configuração padrão do gabarito real de Horista:
@@ -264,5 +265,145 @@ describe('Travas de Segurança CLT, Adicional Noturno e Parser Pontomais', () =>
       }
     ]);
     expect(match?.funcionarioId).toBe('f1');
+  });
+});
+
+describe('Blindagem Trabalhista CLT — Escalas 5x2, 6x1, 12x36, Horista 8h, Intrajornada, 7º Dia e DSR', () => {
+  it('Horista < 6h que excede 6h com apenas 15m de pausa dispara INTRAJORNADA_SUPRIMIDA (Art. 71 §4º) e calcula DSR Horista + Reflexo', () => {
+    const config = criarPresetEscalaPonto('horista_flexivel', {
+      tipo_remuneracao: 'horista',
+      valor_hora: 20
+    });
+    // 18/11/2026 (quarta normal): 10:00 às 17:00 = 07:00 bruto - 15m pausa = 06:45 líquido (> 6h -> exige 60m -> 45m suprimidos!)
+    const { diasApurados, resumo } = apurarCompetenciaFuncionario({
+      config,
+      diasImportados: [criarDia('2026-11-18', ['10:00', '17:00'])]
+    });
+
+    expect(diasApurados[0].intrajornada_suprimida_min).toBe(45);
+    expect(diasApurados[0].alertas.some(a => a.codigo === 'INTRAJORNADA_SUPRIMIDA')).toBe(true);
+    expect(resumo.total_intrajornada_suprimida_min).toBe(45);
+    // Passivo informativo: (45/60) * 20 * 1.5 = R$ 22,50
+    expect(resumo.passivo_intrajornada_estimado).toBe(22.5);
+
+    // Calendário Nov/2026: 30 dias, 5 domingos + 2 feriados em dias úteis (02/11 Seg, 20/11 Sex; 15/11 cai no Dom) = 7 dom/fer e 23 úteis
+    const cal = calcularCalendarioDSRMes(2026, 11);
+    expect(cal.diasUteis).toBe(23);
+    expect(cal.domingosEFeriados).toBe(7);
+    expect(resumo.dias_uteis_mes).toBe(23);
+    expect(resumo.domingos_feriados_mes).toBe(7);
+    expect(resumo.valor_dsr_normais).toBeGreaterThan(0);
+    expect(resumo.valor_dsr_reflexo).toBeGreaterThan(0);
+  });
+
+  it('Horista 7h–8h com 1h de almoço batido (08:00–12:00 / 13:00–17:00) não gera alerta de intrajornada e calcula DSR Horista', () => {
+    const config = criarPresetEscalaPonto('horista_8h', {
+      tipo_remuneracao: 'horista',
+      valor_hora: 25
+    });
+    const { diasApurados, resumo } = apurarCompetenciaFuncionario({
+      config,
+      diasImportados: [criarDia('2026-11-18', ['08:00', '12:00', '13:00', '17:00'])]
+    });
+
+    expect(diasApurados[0].pausa_descontada_min).toBe(60);
+    expect(diasApurados[0].tempo_liquido_min).toBe(480);
+    expect(diasApurados[0].intrajornada_suprimida_min).toBe(0);
+    expect(diasApurados[0].alertas.some(a => a.codigo === 'INTRAJORNADA_SUPRIMIDA')).toBe(false);
+    expect(resumo.valor_normais).toBe(200); // 8h * R$ 25
+    expect(resumo.valor_dsr_normais).toBeGreaterThan(0);
+  });
+
+  it('Mensalista 5x2 Fixa (Seg–Sex 08:48, Sáb/Dom folga): sábado trabalhado vai para HE 50% (ou 100% se configurado) e 2 folgas são auditadas', () => {
+    const config50 = criarPresetEscalaPonto('5x2_fixa', { fator_he_folga_compensada: 50 });
+    const sabado = criarDia('2026-11-14', ['08:00', '12:00']); // Sábado 04:00
+    const res50 = apurarDiaCLT({ dia: sabado, config: config50 }).apurado;
+
+    expect(res50.tipo_dia).toBe('folga_escala');
+    expect(res50.he_50_min).toBe(240);
+    expect(res50.he_100_min).toBe(0);
+    expect(res50.alertas.some(a => a.codigo === 'FOLGA_TRABALHADA')).toBe(true);
+
+    const config100: DPConfigPontoFuncionario = {
+      ...criarPresetEscalaPonto('5x2_fixa'),
+      fator_he_folga_compensada: 100
+    };
+    const res100 = apurarDiaCLT({ dia: sabado, config: config100 }).apurado;
+    expect(res100.he_100_min).toBe(240);
+    expect(res100.he_50_min).toBe(0);
+  });
+
+  it('Mensalista 6x1 Fixa (Seg–Sex 08:00 + Sáb 04:00): sábado de 4h dá 04:00 normal e 00:00 falta, e dia útil vazio gera falta autônoma', () => {
+    const config = criarPresetEscalaPonto('6x1_fixa');
+    const { diasApurados } = apurarCompetenciaFuncionario({
+      config,
+      diasImportados: [
+        criarDia('2026-11-09', ['08:00', '12:00', '13:00', '17:00']), // Seg 08:00
+        criarDia('2026-11-10', []), // Ter vazia -> falta autônoma 08:00
+        criarDia('2026-11-14', ['08:00', '12:00']) // Sáb 04:00 (meta sáb = 240m)
+      ]
+    });
+
+    expect(diasApurados[0].horas_normais_min).toBe(480);
+    expect(diasApurados[1].faltas_min).toBe(480);
+    expect(diasApurados[1].alertas.some(a => a.codigo === 'FALTA_DIA_UTIL')).toBe(true);
+    expect(diasApurados[2].horas_normais_min).toBe(240);
+    expect(diasApurados[2].faltas_min).toBe(0);
+    expect(diasApurados[2].he_50_min).toBe(0);
+  });
+
+  it('7 dias consecutivos trabalhados disparam SETIMO_DIA_CONSECUTIVO (OJ 410 TST) e convertem 7º dia para HE 100%', () => {
+    const config = criarPresetEscalaPonto('6x1_rotativa');
+    // Semana completa de 09/11 (Seg) a 15/11 (Dom) trabalhando 7 dias seguidos!
+    const dias = [
+      '2026-11-09',
+      '2026-11-10',
+      '2026-11-11',
+      '2026-11-12',
+      '2026-11-13',
+      '2026-11-14',
+      '2026-11-15'
+    ].map(d => criarDia(d, ['08:00', '12:00', '13:00', '16:20']));
+
+    const { diasApurados, resumo } = apurarCompetenciaFuncionario({ config, diasImportados: dias });
+
+    expect(diasApurados[6].dias_consecutivos_trabalhados).toBe(7);
+    expect(diasApurados[6].alertas.some(a => a.codigo === 'SETIMO_DIA_CONSECUTIVO')).toBe(true);
+    expect(diasApurados[6].he_100_min).toBe(440); // 07:20 integral em HE 100%
+    expect(resumo.semanas_auditoria?.[0].teve_setimo_dia).toBe(true);
+    expect(resumo.semanas_auditoria?.[0].folga_insuficiente).toBe(true);
+  });
+
+  it('Escala 5x2 Rotativa com apenas 1 folga na semana (6 dias trabalhados) sinaliza FOLGAS_SEMANAIS_INSUFICIENTES', () => {
+    const config = criarPresetEscalaPonto('5x2_rotativa');
+    const dias = [
+      '2026-11-09',
+      '2026-11-10',
+      '2026-11-11',
+      '2026-11-12',
+      '2026-11-13',
+      '2026-11-14'
+    ].map(d => criarDia(d, ['08:00', '12:00', '13:00', '17:00']));
+
+    const { diasApurados, resumo } = apurarCompetenciaFuncionario({ config, diasImportados: dias });
+    const semana = resumo.semanas_auditoria?.[0];
+
+    expect(semana?.folgas_exigidas).toBe(2);
+    expect(semana?.folgas_cumpridas).toBe(1);
+    expect(semana?.folga_insuficiente).toBe(true);
+    expect(diasApurados[5].alertas.some(a => a.codigo === 'FOLGAS_SEMANAIS_INSUFICIENTES')).toBe(true);
+  });
+
+  it('Escala 12x36 (Art. 59-A CLT) permite 12h líquidas sem falso alerta de JORNADA_ACIMA_10H', () => {
+    const config = criarPresetEscalaPonto('12x36');
+    const dia = criarDia('2026-11-18', ['07:00', '12:00', '13:00', '20:00']); // 12h líquidas + 1h pausa
+
+    const { apurado } = apurarDiaCLT({ dia, config });
+
+    expect(apurado.tempo_liquido_min).toBe(720);
+    expect(apurado.horas_normais_min).toBe(720);
+    expect(apurado.he_50_min).toBe(0);
+    expect(apurado.alertas.some(a => a.codigo === 'JORNADA_ACIMA_10H')).toBe(false);
+    expect(apurado.alertas.some(a => a.codigo === 'INTRAJORNADA_SUPRIMIDA')).toBe(false);
   });
 });

@@ -5,14 +5,16 @@ import {
   PontoAlertaDia,
   PontoDiaApurado,
   PontoDiaImportado,
-  PontoResumoFinanceiro
+  PontoResumoFinanceiro,
+  PontoSemanaAuditoria
 } from '@/types';
-import { buscarFeriadoNaData } from './feriadosBrasil';
+import { buscarFeriadoNaData, calcularCalendarioDSRMes } from './feriadosBrasil';
 import {
   arredondarMoeda,
   diferencaDiasISO,
   formatarDataBR,
   formatarMinutosParaHHMM,
+  normalizarConfigPonto,
   obterDiaSemanaNumero,
   parseHorarioParaMinutos
 } from './timeUtils';
@@ -21,6 +23,7 @@ const TOLERANCIA_BATIDA_CLT_MIN = 5;
 const TOLERANCIA_DIARIA_CLT_MIN = 10;
 const INTERJORNADA_MINIMA_CLT_MIN = 660; // 11h (Art. 66 CLT)
 const JORNADA_MAXIMA_CLT_MIN = 600; // 10h (Art. 59 CLT)
+const JORNADA_MAXIMA_12X36_MIN = 720; // 12h (Art. 59-A CLT)
 const FATOR_HORA_NOTURNA_REDUZIDA = 60 / 52.5; // 8 / 7 (52m30s -> 60m)
 
 interface SegmentoTrabalhado {
@@ -172,6 +175,53 @@ export function calcularValorHoraBase(
 }
 
 /**
+ * Determina a meta diária (em minutos inteiros) e a classificação legal do dia conforme a escala do colaborador.
+ */
+function classificarDiaNaEscala(params: {
+  diaSemanaNum: number; // 0=Dom .. 6=Sáb
+  ehFeriado: boolean;
+  config: DPConfigPontoFuncionario;
+}): {
+  tipoDia: 'util' | 'folga_escala' | 'dsr' | 'feriado';
+  metaDiaMin: number;
+  usaGradeFixa: boolean;
+} {
+  const { diaSemanaNum, ehFeriado, config } = params;
+  const ehDomingo = diaSemanaNum === 0;
+  const escala = config.escala_tipo;
+  const usaGradeFixa =
+    Boolean(config.grade_semanal_minutos) &&
+    (escala === '5x2_fixa' || escala === '6x1_fixa');
+
+  if (ehFeriado) {
+    return { tipoDia: 'feriado', metaDiaMin: 0, usaGradeFixa };
+  }
+
+  if (usaGradeFixa && config.grade_semanal_minutos) {
+    const key = diaSemanaNum as 0 | 1 | 2 | 3 | 4 | 5 | 6;
+    const metaGrade = Math.max(0, Math.round(config.grade_semanal_minutos[key] || 0));
+    if (metaGrade === 0) {
+      return {
+        tipoDia: ehDomingo ? 'dsr' : 'folga_escala',
+        metaDiaMin: 0,
+        usaGradeFixa: true
+      };
+    }
+    return { tipoDia: 'util', metaDiaMin: metaGrade, usaGradeFixa: true };
+  }
+
+  if (ehDomingo && config.regra_he.domingo_he_100) {
+    return { tipoDia: 'dsr', metaDiaMin: 0, usaGradeFixa: false };
+  }
+
+  return {
+    tipoDia: 'util',
+    metaDiaMin: Math.max(0, config.jornada_diaria_minutos),
+    usaGradeFixa: false
+  };
+}
+
+/**
  * Motor 100% determinístico de apuração de um único dia trabalhado (em minutos inteiros).
  */
 export function apurarDiaCLT(params: {
@@ -180,14 +230,27 @@ export function apurarDiaCLT(params: {
   feriadosCustom?: DPFeriado[];
   empresaId?: string;
   diaAnteriorInfo?: { data: string; ultimaSaidaAbs: number } | null;
+  diasConsecutivosTrabalhados?: number;
 }): { apurado: PontoDiaApurado; ultimaSaidaAbs: number | null } {
-  const { dia, config, feriadosCustom = [], empresaId, diaAnteriorInfo } = params;
+  const {
+    dia,
+    feriadosCustom = [],
+    empresaId,
+    diaAnteriorInfo,
+    diasConsecutivosTrabalhados = 0
+  } = params;
+  const config = normalizarConfigPonto(params.config);
   const ajuste = dia.ajuste_manual;
 
   const diaSemanaNum = obterDiaSemanaNumero(dia.data);
   const ehDomingo = diaSemanaNum === 0;
   const feriadoObj = buscarFeriadoNaData(dia.data, feriadosCustom, empresaId);
   const ehFeriado = Boolean(feriadoObj);
+  const { tipoDia, metaDiaMin, usaGradeFixa } = classificarDiaNaEscala({
+    diaSemanaNum,
+    ehFeriado,
+    config
+  });
   const alertas: PontoAlertaDia[] = [];
 
   const batidasEfetivas =
@@ -215,6 +278,10 @@ export function apurarDiaCLT(params: {
         eh_domingo: ehDomingo,
         eh_feriado: ehFeriado,
         feriado_nome: feriadoObj?.nome,
+        tipo_dia: tipoDia,
+        meta_dia_min: metaDiaMin,
+        intrajornada_suprimida_min: 0,
+        dias_consecutivos_trabalhados: diasConsecutivosTrabalhados,
         batidas_efetivas: batidasEfetivas,
         batida_impar: true,
         tempo_bruto_min: 0,
@@ -237,17 +304,32 @@ export function apurarDiaCLT(params: {
     };
   }
 
-  // Dia sem batidas (folga, feriado não trabalhado ou falta de mensalista)
+  // Dia sem batidas (folga da escala, DSR, feriado não trabalhado ou falta em dia útil)
   if (segmentos.length === 0) {
-    const faltaDia =
+    let faltaDia = 0;
+
+    if (
       !ajuste?.desconsiderar_dia &&
       !ajuste?.horario_combinado_sem_falta &&
       config.tipo_jornada === 'mensalista_fixa' &&
-      !ehDomingo &&
-      !ehFeriado &&
-      dia.pontomais_original.faltantes_min > 0
-        ? config.jornada_diaria_minutos
-        : 0;
+      tipoDia === 'util' &&
+      !ehFeriado
+    ) {
+      if (usaGradeFixa && metaDiaMin > 0) {
+        // Na grade semanal fixa (5x2 fixa / 6x1 fixa), dia útil sem marcação é falta autônoma do motor CLT
+        faltaDia = metaDiaMin;
+        alertas.push({
+          id: `${dia.data}-falta-dia-util`,
+          nivel: 'atencao',
+          codigo: 'FALTA_DIA_UTIL',
+          titulo: `Dia útil sem marcação — Falta ${formatarMinutosParaHHMM(faltaDia)}`,
+          detalhe:
+            'Previsto na grade da escala sem batidas registradas. Confira se é falta injustificada (impacta DSR da semana — Art. 6º Lei 605/49), atestado médico ou folga trocada.'
+        });
+      } else if (!ehDomingo && dia.pontomais_original.faltantes_min > 0 && config.escala_tipo !== '12x36') {
+        faltaDia = metaDiaMin;
+      }
+    }
 
     return {
       apurado: {
@@ -255,6 +337,10 @@ export function apurarDiaCLT(params: {
         eh_domingo: ehDomingo,
         eh_feriado: ehFeriado,
         feriado_nome: feriadoObj?.nome,
+        tipo_dia: tipoDia,
+        meta_dia_min: metaDiaMin,
+        intrajornada_suprimida_min: 0,
+        dias_consecutivos_trabalhados: 0,
         batidas_efetivas: [],
         batida_impar: false,
         tempo_bruto_min: 0,
@@ -268,7 +354,14 @@ export function apurarDiaCLT(params: {
         adicional_noturno_min: 0,
         adicional_noturno_relogio_min: 0,
         vr_devido: ajuste?.forcar_vr === 'pagar',
-        vr_motivo: ajuste?.forcar_vr === 'pagar' ? 'VR liberado manualmente (ajuste)' : 'Sem jornada trabalhada no dia',
+        vr_motivo:
+          ajuste?.forcar_vr === 'pagar'
+            ? 'VR liberado manualmente (ajuste)'
+            : tipoDia === 'folga_escala'
+            ? 'Folga da escala'
+            : tipoDia === 'dsr'
+            ? 'DSR (Descanso Semanal Remunerado)'
+            : 'Sem jornada trabalhada no dia',
         divergencia_pontomais: false,
         alertas
       },
@@ -284,8 +377,6 @@ export function apurarDiaCLT(params: {
   const somaSegmentosMin = segmentos.reduce((acc, s) => acc + (s.fimAbs - s.inicioAbs), 0);
 
   // Tratamento de intervalo intrajornada (em minutos inteiros):
-  // - Com 2+ pares de batidas: pausa efetivamente batida já está fora de somaSegmentosMin.
-  // - Com 1 par de batidas: usa H. intervalo da planilha (se > 0) OU pausa padrão automática quando configurada.
   let tempoBrutoMin = tempoTotalSpanMin;
   let pausaDescontadaMin = 0;
   let origemPausa: PontoDiaApurado['origem_pausa'] = 'nenhuma';
@@ -296,7 +387,6 @@ export function apurarDiaCLT(params: {
     origemPausa = 'batida';
     tempoLiquidoMin = somaSegmentosMin;
   } else {
-    // 1 único par de batidas (Entrada -> Saída contínua)
     tempoBrutoMin = somaSegmentosMin;
     if (dia.intervalo_informado_min && dia.intervalo_informado_min > 0 && dia.intervalo_informado_min < tempoBrutoMin) {
       pausaDescontadaMin = dia.intervalo_informado_min;
@@ -330,14 +420,58 @@ export function apurarDiaCLT(params: {
     }
   }
 
-  // Checagem de Jornada diária acima de 10h (Art. 59 CLT)
-  if (tempoLiquidoMin > JORNADA_MAXIMA_CLT_MIN) {
+  // Checagem de Jornada diária máxima (Art. 59 CLT: 10h | Art. 59-A CLT 12x36: 12h)
+  const limiteDiarioLegalMin =
+    config.escala_tipo === '12x36' ? JORNADA_MAXIMA_12X36_MIN : JORNADA_MAXIMA_CLT_MIN;
+  if (tempoLiquidoMin > limiteDiarioLegalMin) {
     alertas.push({
-      id: `${dia.data}-jornada-10h`,
+      id: `${dia.data}-jornada-max`,
       nivel: 'critico',
       codigo: 'JORNADA_ACIMA_10H',
-      titulo: `Jornada líquida acima de 10h (${formatarMinutosParaHHMM(tempoLiquidoMin)})`,
-      detalhe: 'Ultrapassou o limite diário legal de 10:00 (8h normais + 2h extras - Art. 59 CLT).'
+      titulo: `Jornada líquida acima de ${formatarMinutosParaHHMM(limiteDiarioLegalMin)} (${formatarMinutosParaHHMM(tempoLiquidoMin)})`,
+      detalhe:
+        config.escala_tipo === '12x36'
+          ? 'Ultrapassou o limite legal de 12:00 da escala 12×36 (Art. 59-A CLT — risco de descaracterização da escala).'
+          : 'Ultrapassou o limite diário legal de 10:00 (8h normais + 2h extras — Art. 59 CLT).'
+    });
+  }
+
+  // Checagem de Intervalo Intrajornada Mínimo Legal (Art. 71, caput, §1º e §4º CLT)
+  let intrajornadaSuprimidaMin = 0;
+  const minimoAcima6h = config.intervalo_minimo_acima_6h_min ?? 60;
+  if (tempoLiquidoMin > 360) {
+    if (pausaDescontadaMin < minimoAcima6h) {
+      intrajornadaSuprimidaMin = minimoAcima6h - pausaDescontadaMin;
+      alertas.push({
+        id: `${dia.data}-intrajornada-6h`,
+        nivel: 'critico',
+        codigo: 'INTRAJORNADA_SUPRIMIDA',
+        titulo: `Intrajornada abaixo de ${formatarMinutosParaHHMM(minimoAcima6h)} (pausa ${formatarMinutosParaHHMM(pausaDescontadaMin)})`,
+        detalhe: `Jornada líquida (${formatarMinutosParaHHMM(tempoLiquidoMin)}) excedeu 06:00 exigindo intervalo mínimo de ${minimoAcima6h} min (Art. 71, caput e §4º CLT). Supressão de ${intrajornadaSuprimidaMin} min gera risco de indenização com +50%.`
+      });
+    }
+  } else if (tempoLiquidoMin > 240 && pausaDescontadaMin < 15) {
+    intrajornadaSuprimidaMin = 15 - pausaDescontadaMin;
+    alertas.push({
+      id: `${dia.data}-intrajornada-4h`,
+      nivel: 'critico',
+      codigo: 'INTRAJORNADA_SUPRIMIDA',
+      titulo: `Intrajornada abaixo de 15 min (pausa ${formatarMinutosParaHHMM(pausaDescontadaMin)})`,
+      detalhe: `Jornada acima de 04:00 até 06:00 exige intervalo mínimo obrigatório de 15 min (Art. 71 §1º e §4º CLT). Faltam ${intrajornadaSuprimidaMin} min.`
+    });
+  }
+
+  // Checagem de 7º Dia Consecutivo Trabalhado sem Folga (OJ 410 SDI-1 TST / Art. 67 CLT)
+  const ehSetimoDiaConsecutivo = diasConsecutivosTrabalhados >= 7;
+  if (ehSetimoDiaConsecutivo) {
+    alertas.push({
+      id: `${dia.data}-setimo-dia`,
+      nivel: 'critico',
+      codigo: 'SETIMO_DIA_CONSECUTIVO',
+      titulo: `${diasConsecutivosTrabalhados}º dia consecutivo trabalhado sem folga (OJ 410 TST)`,
+      detalhe: config.setimo_dia_he_100
+        ? 'Violação do descanso semanal após o 6º dia consecutivo (Art. 67 CLT / OJ 410 SDI-1 TST). Horas alocadas automaticamente em HE 100%.'
+        : 'Violação do descanso semanal após o 6º dia consecutivo (Art. 67 CLT / OJ 410 SDI-1 TST). Risco de condenação em dobro.'
     });
   }
 
@@ -349,8 +483,21 @@ export function apurarDiaCLT(params: {
       codigo: 'FERIADO_TRABALHADO',
       titulo: `Feriado trabalhado (${feriadoObj?.nome || 'Feriado'})`,
       detalhe: config.regra_he.feriado_he_100
-        ? `Todas as ${formatarMinutosParaHHMM(tempoLiquidoMin)} líquidas foram alocadas em HE ${config.regra_he.percentual_he_2}%.`
-        : 'Feriado trabalhado registrado na competência.'
+        ? `Todas as ${formatarMinutosParaHHMM(tempoLiquidoMin)} líquidas foram alocadas em HE ${config.regra_he.percentual_he_2}% (Súmula 146 TST).`
+        : 'Feriado trabalhado registrado na competência (compensado pela escala configurada).'
+    });
+  }
+
+  // Alerta de trabalho em dia de folga fixa da escala (ex.: Sábado na 5x2)
+  const trabalhouEmFolgaEscala = tipoDia === 'folga_escala';
+  if (trabalhouEmFolgaEscala) {
+    const fatorFolga = config.fator_he_folga_compensada ?? 50;
+    alertas.push({
+      id: `${dia.data}-folga-trabalhada`,
+      nivel: 'atencao',
+      codigo: 'FOLGA_TRABALHADA',
+      titulo: `Trabalho em dia de folga da escala (HE ${fatorFolga}%)`,
+      detalhe: `Dia previsto como folga na escala (${config.escala_tipo}). Todas as ${formatarMinutosParaHHMM(tempoLiquidoMin)} líquidas foram classificadas em HE ${fatorFolga}% conforme regra configurada.`
     });
   }
 
@@ -377,26 +524,33 @@ export function apurarDiaCLT(params: {
 
   const vaiTudoParaHE100 =
     (ehFeriado && config.regra_he.feriado_he_100) ||
-    (ehDomingo && config.regra_he.domingo_he_100);
+    (ehDomingo && config.regra_he.domingo_he_100) ||
+    (ehSetimoDiaConsecutivo && config.setimo_dia_he_100 !== false) ||
+    (trabalhouEmFolgaEscala && config.fator_he_folga_compensada === 100);
+
+  const vaiTudoParaHE50 = trabalhouEmFolgaEscala && config.fator_he_folga_compensada !== 100;
 
   if (vaiTudoParaHE100) {
     he100Min = tempoLiquidoMin;
+  } else if (vaiTudoParaHE50) {
+    const limiteHe1 = config.regra_he.limite_diario_he_1_minutos;
+    if (limiteHe1 && limiteHe1 > 0 && tempoLiquidoMin > limiteHe1) {
+      he50Min = limiteHe1;
+      he100Min = tempoLiquidoMin - limiteHe1;
+    } else {
+      he50Min = tempoLiquidoMin;
+    }
   } else {
-    // Jornada líquida esperada para o dia (em minutos inteiros):
-    // Ex.: rotina 10:00–15:55 (355 min) com pausa 15 min?
-    // ATENÇÃO: Na configuração do usuário, jornada_diaria_minutos representa a carga contratual do dia (ex: 355 = 05:55 ou 360 = 06:00).
-    // Para calcular HE em dias normais, comparamos o tempoLiquidoMin contra jornada_diaria_minutos.
-    const metaDiariaMin = Math.max(0, config.jornada_diaria_minutos);
+    const metaDiariaMin = Math.max(0, metaDiaMin);
     const diferenca = tempoLiquidoMin - metaDiariaMin;
 
-    // Verifica tolerância Art. 58 §1º da CLT (5 min por batida, limite 10 min diários)
+    // Tolerância Art. 58 §1º da CLT (5 min por batida, limite 10 min diários)
     const absorvidoPelaTolerancia =
       config.tolerancia_clt_ativa &&
       Math.abs(diferenca) <= TOLERANCIA_DIARIA_CLT_MIN;
 
     if (diferenca > 0) {
       if (absorvidoPelaTolerancia) {
-        // Excedente dentro da tolerância CLT (<= 10 min): não gera HE
         horasNormaisMin = config.tipo_jornada === 'horista_flexivel' ? tempoLiquidoMin : metaDiariaMin;
       } else {
         horasNormaisMin = metaDiariaMin;
@@ -411,11 +565,9 @@ export function apurarDiaCLT(params: {
       }
     } else if (diferenca < 0) {
       if (config.tipo_jornada === 'horista_flexivel' || ajuste?.horario_combinado_sem_falta) {
-        // Horista Flexível (ou dia marcado como Horário Combinado): recebe exatamente o líquido trabalhado, sem falta!
         horasNormaisMin = tempoLiquidoMin;
         faltasMin = 0;
       } else {
-        // Mensalista / Grade Fixa
         if (absorvidoPelaTolerancia) {
           horasNormaisMin = metaDiariaMin;
           faltasMin = 0;
@@ -517,6 +669,10 @@ export function apurarDiaCLT(params: {
       eh_domingo: ehDomingo,
       eh_feriado: ehFeriado,
       feriado_nome: feriadoObj?.nome,
+      tipo_dia: tipoDia,
+      meta_dia_min: metaDiaMin,
+      intrajornada_suprimida_min: intrajornadaSuprimidaMin,
+      dias_consecutivos_trabalhados: diasConsecutivosTrabalhados,
       batidas_efetivas: batidasEfetivas,
       batida_impar: false,
       tempo_bruto_min: tempoBrutoMin,
@@ -540,9 +696,26 @@ export function apurarDiaCLT(params: {
   };
 }
 
+function adicionarDiasISO(dataISO: string, deltaDias: number): string {
+  const [a, m, d] = dataISO.split('-').map(Number);
+  const dt = new Date(Date.UTC(a, m - 1, d + deltaDias));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function obterSemanaSegDom(dataISO: string): { inicio: string; fim: string } {
+  const dow = obterDiaSemanaNumero(dataISO); // 0=Dom..6=Sab
+  const offsetSeg = dow === 0 ? 6 : dow - 1;
+  const inicio = adicionarDiasISO(dataISO, -offsetSeg);
+  const fim = adicionarDiasISO(inicio, 6);
+  return { inicio, fim };
+}
+
 /**
- * Apura toda a competência de um colaborador (ordenando dias cronologicamente para validar interjornada)
- * e consolida os totais de horas + prévia financeira (R$).
+ * Apura toda a competência de um colaborador (ordenando dias cronologicamente para validar interjornada,
+ * 7º dia consecutivo, folgas semanais, intrajornada e DSR) e consolida os totais de horas + prévia financeira (R$).
  */
 export function apurarCompetenciaFuncionario(params: {
   diasImportados: PontoDiaImportado[];
@@ -554,22 +727,160 @@ export function apurarCompetenciaFuncionario(params: {
   diasApurados: PontoDiaApurado[];
   resumo: PontoResumoFinanceiro;
 } {
-  const { diasImportados, config, funcionario, feriadosCustom = [], empresaId } = params;
+  const { diasImportados, funcionario, feriadosCustom = [], empresaId } = params;
+  const config = normalizarConfigPonto(params.config);
+  const empresaEfetiva = empresaId || funcionario?.empresa_id;
   const ordenados = [...diasImportados].sort((a, b) => a.data.localeCompare(b.data));
 
   const diasApurados: PontoDiaApurado[] = [];
   let diaAnteriorInfo: { data: string; ultimaSaidaAbs: number } | null = null;
+  let consecutivosTrabalhados = 0;
+  let ultimoDiaTrabalhadoData: string | null = null;
 
   for (const dia of ordenados) {
+    const batidasPrev =
+      dia.ajuste_manual?.batidas_editadas && dia.ajuste_manual.batidas_editadas.length > 0
+        ? dia.ajuste_manual.batidas_editadas
+        : dia.batidas_originais;
+    const vaiTrabalhar =
+      !dia.ajuste_manual?.desconsiderar_dia &&
+      batidasPrev.length >= 2 &&
+      batidasPrev.length % 2 === 0;
+
+    if (vaiTrabalhar) {
+      if (ultimoDiaTrabalhadoData && diferencaDiasISO(ultimoDiaTrabalhadoData, dia.data) === 1) {
+        consecutivosTrabalhados += 1;
+      } else {
+        consecutivosTrabalhados = 1;
+      }
+      ultimoDiaTrabalhadoData = dia.data;
+    } else {
+      consecutivosTrabalhados = 0;
+      ultimoDiaTrabalhadoData = null;
+    }
+
     const { apurado, ultimaSaidaAbs } = apurarDiaCLT({
       dia,
       config,
       feriadosCustom,
-      empresaId: empresaId || funcionario?.empresa_id,
-      diaAnteriorInfo
+      empresaId: empresaEfetiva,
+      diaAnteriorInfo,
+      diasConsecutivosTrabalhados: vaiTrabalhar ? consecutivosTrabalhados : 0
     });
     diasApurados.push(apurado);
     diaAnteriorInfo = ultimaSaidaAbs !== null ? { data: dia.data, ultimaSaidaAbs } : null;
+  }
+
+  // ================= AUDITORIA SEMANAL (FOLGAS, CARGA SEMANAL, 7º DIA E DOMINGOS) =================
+  // Determina mês/ano predominante da competência
+  let anoComp = new Date().getFullYear();
+  let mesComp = new Date().getMonth() + 1;
+  if (ordenados.length > 0) {
+    const contagemMeses = new Map<string, number>();
+    for (const d of ordenados) {
+      const chave = d.data.slice(0, 7);
+      contagemMeses.set(chave, (contagemMeses.get(chave) || 0) + 1);
+    }
+    let melhorChave = ordenados[0].data.slice(0, 7);
+    let maxCont = 0;
+    for (const [k, v] of Array.from(contagemMeses.entries())) {
+      if (v > maxCont) {
+        maxCont = v;
+        melhorChave = k;
+      }
+    }
+    const [aStr, mStr] = melhorChave.split('-');
+    anoComp = parseInt(aStr, 10) || anoComp;
+    mesComp = parseInt(mStr, 10) || mesComp;
+  }
+
+  const ultimoDiaMes = new Date(anoComp, mesComp, 0).getDate();
+  const primeiroDiaMesISO = `${anoComp}-${String(mesComp).padStart(2, '0')}-01`;
+  const ultimoDiaMesISO = `${anoComp}-${String(mesComp).padStart(2, '0')}-${String(ultimoDiaMes).padStart(2, '0')}`;
+
+  // Agrupa dias apurados por semana calendário (Seg–Dom)
+  const mapaSemanas = new Map<string, { inicio: string; fim: string; dias: PontoDiaApurado[] }>();
+  for (const d of diasApurados) {
+    const { inicio, fim } = obterSemanaSegDom(d.data);
+    const existente = mapaSemanas.get(inicio);
+    if (existente) {
+      existente.dias.push(d);
+    } else {
+      mapaSemanas.set(inicio, { inicio, fim, dias: [d] });
+    }
+  }
+
+  const folgasExigidas = config.folgas_minimas_semana ?? 1;
+  const limiteSemanalMin = config.carga_semanal_minutos ?? 2640;
+  const semanasAuditoria: PontoSemanaAuditoria[] = [];
+
+  for (const sem of Array.from(mapaSemanas.values()).sort((a, b) => a.inicio.localeCompare(b.inicio))) {
+    // Quantos dias dessa semana pertencem ao mês da competência
+    const inicioVisivel = sem.inicio < primeiroDiaMesISO ? primeiroDiaMesISO : sem.inicio;
+    const fimVisivel = sem.fim > ultimoDiaMesISO ? ultimoDiaMesISO : sem.fim;
+    const diasNoMesNaSemana = Math.max(
+      sem.dias.length,
+      Math.min(7, diferencaDiasISO(inicioVisivel, fimVisivel) + 1)
+    );
+
+    const diasTrabalhadosSem = sem.dias.filter((d) => d.tempo_liquido_min > 0).length;
+    const diasComFaltaSem = sem.dias.filter((d) => d.faltas_min > 0 && d.tempo_liquido_min === 0).length;
+    const folgasCumpridas = Math.max(0, diasNoMesNaSemana - diasTrabalhadosSem - diasComFaltaSem);
+    const folgaInsuficiente = diasTrabalhadosSem > 7 - folgasExigidas;
+    const horasSemanaisMin = sem.dias.reduce((acc, d) => acc + d.tempo_liquido_min, 0);
+    const houveSetimoDia = sem.dias.some((d) => (d.dias_consecutivos_trabalhados || 0) >= 7);
+    const domingoTrabalhado = sem.dias.some((d) => d.eh_domingo && d.tempo_liquido_min > 0);
+    const teveFalta = sem.dias.some((d) => d.faltas_min > 0);
+
+    const motivosAlerta: string[] = [];
+    if (houveSetimoDia) motivosAlerta.push('7º dia consecutivo (OJ 410 TST)');
+    if (folgaInsuficiente) {
+      motivosAlerta.push(
+        `Apenas ${folgasCumpridas}/${folgasExigidas} folga(s) cumprida(s) na escala`
+      );
+      // Anexa alerta no último dia trabalhado da semana para visibilidade na tabela diária
+      const ultimoTrabalhado = [...sem.dias].reverse().find((d) => d.tempo_liquido_min > 0);
+      if (ultimoTrabalhado && !houveSetimoDia) {
+        ultimoTrabalhado.alertas.push({
+          id: `${sem.inicio}-folgas-insuf`,
+          nivel: diasTrabalhadosSem >= 7 ? 'critico' : 'atencao',
+          codigo: 'FOLGAS_SEMANAIS_INSUFICIENTES',
+          titulo: `Folgas semanais insuficientes (${folgasCumpridas}/${folgasExigidas} na semana)`,
+          detalhe: `Na semana de ${formatarDataBR(inicioVisivel)} a ${formatarDataBR(fimVisivel)}, houve ${diasTrabalhadosSem} dia(s) trabalhado(s), abaixo do mínimo de ${folgasExigidas} folga(s) prevista(s) na escala.`
+        });
+      }
+    }
+    if (teveFalta) motivosAlerta.push('Falta na semana (verificar perda de DSR — Art. 6º Lei 605/49)');
+
+    semanasAuditoria.push({
+      semana_inicio: inicioVisivel,
+      semana_fim: fimVisivel,
+      label: `${formatarDataBR(inicioVisivel).slice(0, 5)} a ${formatarDataBR(fimVisivel).slice(0, 5)}`,
+      dias_no_periodo: diasNoMesNaSemana,
+      dias_trabalhados: diasTrabalhadosSem,
+      folgas_cumpridas: folgasCumpridas,
+      folgas_exigidas: folgasExigidas,
+      total_liquido_min: horasSemanaisMin,
+      carga_semanal_meta_min: limiteSemanalMin,
+      teve_falta: teveFalta,
+      folga_insuficiente: folgaInsuficiente,
+      teve_setimo_dia: houveSetimoDia,
+      alerta_resumo: motivosAlerta.length > 0 ? motivosAlerta.join(' • ') : undefined
+    });
+  }
+
+  // Contagem de domingos trabalhados vs. folgados no mês (Portaria 671 / Lei 10.101/00)
+  const datasTrabalhadasSet = new Set(
+    diasApurados.filter((d) => d.tempo_liquido_min > 0).map((d) => d.data)
+  );
+  let domingosTrabalhadosMes = 0;
+  let domingosFolgadosMes = 0;
+  for (let diaNum = 1; diaNum <= ultimoDiaMes; diaNum++) {
+    const iso = `${anoComp}-${String(mesComp).padStart(2, '0')}-${String(diaNum).padStart(2, '0')}`;
+    if (obterDiaSemanaNumero(iso) === 0) {
+      if (datasTrabalhadasSet.has(iso)) domingosTrabalhadosMes += 1;
+      else domingosFolgadosMes += 1;
+    }
   }
 
   // Soma 100% em minutos inteiros!
@@ -582,6 +893,7 @@ export function apurarCompetenciaFuncionario(params: {
   let totalFaltasMin = 0;
   let totalDiasTrabalhados = 0;
   let totalVrs = 0;
+  let totalIntrajornadaSuprimidaMin = 0;
   let qtdAlertasCriticos = 0;
   let qtdAlertasAtencao = 0;
   let qtdDivergenciasPontomais = 0;
@@ -594,6 +906,7 @@ export function apurarCompetenciaFuncionario(params: {
     totalHe100Min += d.he_100_min;
     totalNoturnoMin += d.adicional_noturno_min;
     totalFaltasMin += d.faltas_min;
+    totalIntrajornadaSuprimidaMin += d.intrajornada_suprimida_min || 0;
     if (d.tempo_liquido_min > 0) totalDiasTrabalhados += 1;
     if (d.vr_devido) totalVrs += 1;
     if (d.divergencia_pontomais) qtdDivergenciasPontomais += 1;
@@ -616,8 +929,35 @@ export function apurarCompetenciaFuncionario(params: {
   const valorDescontoFaltas = arredondarMoeda((totalFaltasMin / 60) * valorHoraBase);
   const valorVrTotal = arredondarMoeda(totalVrs * (config.regra_vr.valor_unitario || 0));
 
+  // DSR (Lei 605/49 Art. 7º + Súmula 172 TST)
+  const { diasUteis, domingosEFeriados } = calcularCalendarioDSRMes(
+    anoComp,
+    mesComp,
+    feriadosCustom,
+    empresaEfetiva
+  );
+  const fatorDsr = diasUteis > 0 ? domingosEFeriados / diasUteis : 0;
+  const valorDsrNormais = config.calcular_dsr_horista
+    ? arredondarMoeda(valorNormais * fatorDsr)
+    : 0;
+  const valorDsrReflexo = config.calcular_reflexo_dsr_he
+    ? arredondarMoeda((valorHe50 + valorHe100 + valorNoturno) * fatorDsr)
+    : 0;
+
+  // Passivo informativo de intrajornada suprimida (Art. 71 §4º CLT — indenizatório +50%, NÃO entra na folha normal)
+  const passivoIntrajornadaEstimado = arredondarMoeda(
+    (totalIntrajornadaSuprimidaMin / 60) * valorHoraBase * 1.5
+  );
+
   const valorTotalEstimado = arredondarMoeda(
-    valorNormais + valorHe50 + valorHe100 + valorNoturno + valorVrTotal - valorDescontoFaltas
+    valorNormais +
+      valorDsrNormais +
+      valorHe50 +
+      valorHe100 +
+      valorNoturno +
+      valorDsrReflexo +
+      valorVrTotal -
+      valorDescontoFaltas
   );
 
   return {
@@ -640,6 +980,15 @@ export function apurarCompetenciaFuncionario(params: {
       valor_desconto_faltas: valorDescontoFaltas,
       valor_vr_total: valorVrTotal,
       valor_total_estimado: valorTotalEstimado,
+      dias_uteis_mes: diasUteis,
+      domingos_feriados_mes: domingosEFeriados,
+      valor_dsr_normais: valorDsrNormais,
+      valor_dsr_reflexo: valorDsrReflexo,
+      total_intrajornada_suprimida_min: totalIntrajornadaSuprimidaMin,
+      passivo_intrajornada_estimado: passivoIntrajornadaEstimado,
+      domingos_trabalhados_mes: domingosTrabalhadosMes,
+      domingos_folgados_mes: domingosFolgadosMes,
+      semanas_auditoria: semanasAuditoria,
       qtd_alertas_criticos: qtdAlertasCriticos,
       qtd_alertas_atencao: qtdAlertasAtencao,
       qtd_divergencias_pontomais: qtdDivergenciasPontomais

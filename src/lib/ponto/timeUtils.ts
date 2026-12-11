@@ -1,4 +1,9 @@
-import { DPConfigPontoFuncionario, DPFuncionario } from '@/types';
+import {
+  DPConfigPontoFuncionario,
+  DPEscalaPonto,
+  DPFuncionario,
+  DPGradeSemanalMinutos
+} from '@/types';
 
 /**
  * Converte um horário de relógio ("10:02", "10:02:00", "10h02", ou fração decimal do Excel 0..1)
@@ -199,20 +204,291 @@ export function arredondarMoeda(valor: number): number {
   return Math.round((valor + Number.EPSILON) * 100) / 100;
 }
 
+export const LABELS_ESCALA_PONTO: Record<DPEscalaPonto, string> = {
+  horista_flexivel: 'Horista Flexível (< 6h/dia)',
+  horista_8h: 'Horista 7h–8h (c/ Almoço 1h)',
+  '5x2_fixa': 'Mensalista 5×2 Fixa (2 folgas: Sáb/Dom)',
+  '5x2_rotativa': 'Mensalista 5×2 Folga Móvel (2 folgas/sem)',
+  '6x1_fixa': 'Mensalista 6×1 Fixa (grade por dia, 1 folga)',
+  '6x1_rotativa': 'Mensalista 6×1 Rotativa (1 folga/sem)',
+  '12x36': 'Escala 12×36 (Art. 59-A CLT)'
+};
+
+export function obterLabelEscalaPonto(escala?: DPEscalaPonto): string {
+  if (!escala) return 'Horista / Padrão';
+  return LABELS_ESCALA_PONTO[escala] || escala;
+}
+
+export function criarGradeSemanalPadrao(escala: DPEscalaPonto): DPGradeSemanalMinutos | undefined {
+  if (escala === '5x2_fixa') {
+    // Seg–Sex 08:48 (528 min) = 44h/sem compensando Sábado; Sáb e Dom = folga (0)
+    return { 0: 0, 1: 528, 2: 528, 3: 528, 4: 528, 5: 528, 6: 0 };
+  }
+  if (escala === '6x1_fixa') {
+    // Seg–Sex 08:00 (480 min) + Sáb 04:00 (240 min) = 44h/sem; Dom = DSR (0)
+    return { 0: 0, 1: 480, 2: 480, 3: 480, 4: 480, 5: 480, 6: 240 };
+  }
+  return undefined;
+}
+
+/**
+ * Aplica um preset juridicamente calibrado para qualquer escala CLT/Horista mantendo valores personalizados de VR/valor-hora.
+ */
+export function criarPresetEscalaPonto(
+  escala: DPEscalaPonto,
+  atual?: Partial<DPConfigPontoFuncionario>
+): DPConfigPontoFuncionario {
+  const vrAtual = atual?.regra_vr;
+  const heAtual = atual?.regra_he;
+  const notAtual = atual?.adicional_noturno;
+
+  const baseComum = {
+    tolerancia_clt_ativa: true,
+    setimo_dia_he_100: true,
+    intervalo_minimo_acima_6h_min: 60,
+    calcular_reflexo_dsr_he: true,
+    regra_vr: {
+      ativo: vrAtual?.ativo ?? true,
+      gatilho_minutos: vrAtual?.gatilho_minutos ?? 360,
+      base_calculo: vrAtual?.base_calculo ?? ('bruto' as const),
+      aplicar_tolerancia_clt_vr: vrAtual?.aplicar_tolerancia_clt_vr ?? false,
+      valor_unitario: vrAtual?.valor_unitario ?? 25
+    },
+    regra_he: {
+      percentual_he_1: heAtual?.percentual_he_1 ?? 50,
+      percentual_he_2: heAtual?.percentual_he_2 ?? 100,
+      limite_diario_he_1_minutos: heAtual?.limite_diario_he_1_minutos,
+      domingo_he_100: true,
+      feriado_he_100: true
+    },
+    adicional_noturno: {
+      ativo: notAtual?.ativo ?? true,
+      percentual: notAtual?.percentual ?? 20,
+      inicio_minutos: notAtual?.inicio_minutos ?? 1320,
+      fim_minutos: notAtual?.fim_minutos ?? 300,
+      reducao_hora_noturna: notAtual?.reducao_hora_noturna ?? true,
+      prorrogacao_pos_05h: notAtual?.prorrogacao_pos_05h ?? true
+    }
+  };
+
+  switch (escala) {
+    case 'horista_flexivel':
+      return {
+        ...baseComum,
+        escala_tipo: 'horista_flexivel',
+        tipo_jornada: 'horista_flexivel',
+        tipo_remuneracao: atual?.tipo_remuneracao ?? 'horista',
+        valor_hora: atual?.valor_hora,
+        divisor_mensal: 180,
+        jornada_diaria_minutos: 355, // 05:55
+        pausa_padrao_minutos: 15,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 240,
+        horario_habitual_entrada: '10:00',
+        horario_habitual_saida: '15:55',
+        folgas_minimas_semana: 1,
+        carga_semanal_minutos: 2160, // 36h
+        fator_he_folga_compensada: 50,
+        calcular_dsr_horista: true,
+        grade_semanal_minutos: undefined
+      };
+
+    case 'horista_8h':
+      return {
+        ...baseComum,
+        escala_tipo: 'horista_8h',
+        tipo_jornada: 'horista_flexivel',
+        tipo_remuneracao: atual?.tipo_remuneracao ?? 'horista',
+        valor_hora: atual?.valor_hora,
+        divisor_mensal: 220,
+        jornada_diaria_minutos: 480, // 08:00
+        pausa_padrao_minutos: 60, // 1h almoço obrigatório Art. 71 CLT
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '08:00',
+        horario_habitual_saida: '17:00',
+        folgas_minimas_semana: 1,
+        carga_semanal_minutos: 2640, // 44h
+        fator_he_folga_compensada: 50,
+        calcular_dsr_horista: true,
+        grade_semanal_minutos: undefined
+      };
+
+    case '5x2_fixa':
+      return {
+        ...baseComum,
+        escala_tipo: '5x2_fixa',
+        tipo_jornada: 'mensalista_fixa',
+        tipo_remuneracao: 'mensal',
+        valor_hora: undefined,
+        divisor_mensal: 220,
+        jornada_diaria_minutos: 528, // 08:48 (Seg-Sex = 44h)
+        pausa_padrao_minutos: 60,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '08:00',
+        horario_habitual_saida: '17:48',
+        folgas_minimas_semana: 2,
+        carga_semanal_minutos: 2640,
+        fator_he_folga_compensada: 50, // Configurável p/ 100% conforme CCT
+        calcular_dsr_horista: false,
+        grade_semanal_minutos: criarGradeSemanalPadrao('5x2_fixa'),
+        regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
+      };
+
+    case '5x2_rotativa':
+      return {
+        ...baseComum,
+        escala_tipo: '5x2_rotativa',
+        tipo_jornada: 'mensalista_fixa',
+        tipo_remuneracao: 'mensal',
+        valor_hora: undefined,
+        divisor_mensal: 220,
+        jornada_diaria_minutos: 528, // 08:48 (ou 08:00 p/ 40h)
+        pausa_padrao_minutos: 60,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '08:00',
+        horario_habitual_saida: '17:48',
+        folgas_minimas_semana: 2,
+        carga_semanal_minutos: 2640,
+        fator_he_folga_compensada: 50,
+        calcular_dsr_horista: false,
+        grade_semanal_minutos: undefined,
+        regra_he: { ...baseComum.regra_he, domingo_he_100: false }, // Domingo compensado por folga na semana
+        regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
+      };
+
+    case '6x1_fixa':
+      return {
+        ...baseComum,
+        escala_tipo: '6x1_fixa',
+        tipo_jornada: 'mensalista_fixa',
+        tipo_remuneracao: 'mensal',
+        valor_hora: undefined,
+        divisor_mensal: 220,
+        jornada_diaria_minutos: 480, // 08:00 seg-sex (sábado 04:00 na grade)
+        pausa_padrao_minutos: 60,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '08:00',
+        horario_habitual_saida: '17:00',
+        folgas_minimas_semana: 1,
+        carga_semanal_minutos: 2640,
+        fator_he_folga_compensada: 100,
+        calcular_dsr_horista: false,
+        grade_semanal_minutos: criarGradeSemanalPadrao('6x1_fixa'),
+        regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
+      };
+
+    case '6x1_rotativa':
+      return {
+        ...baseComum,
+        escala_tipo: '6x1_rotativa',
+        tipo_jornada: 'mensalista_fixa',
+        tipo_remuneracao: 'mensal',
+        valor_hora: undefined,
+        divisor_mensal: 220,
+        jornada_diaria_minutos: 440, // 07:20 x 6 = 44h/sem
+        pausa_padrao_minutos: 60,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '08:00',
+        horario_habitual_saida: '16:20',
+        folgas_minimas_semana: 1,
+        carga_semanal_minutos: 2640,
+        fator_he_folga_compensada: 100,
+        calcular_dsr_horista: false,
+        grade_semanal_minutos: undefined,
+        regra_he: { ...baseComum.regra_he, domingo_he_100: false }, // Folga semanal rotativa (comércio/academia)
+        regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
+      };
+
+    case '12x36':
+      return {
+        ...baseComum,
+        escala_tipo: '12x36',
+        tipo_jornada: 'mensalista_fixa',
+        tipo_remuneracao: 'mensal',
+        valor_hora: undefined,
+        divisor_mensal: 220,
+        jornada_diaria_minutos: 720, // 12:00 (Art. 59-A CLT)
+        pausa_padrao_minutos: 60,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '07:00',
+        horario_habitual_saida: '19:00',
+        folgas_minimas_semana: 3,
+        carga_semanal_minutos: 2640,
+        fator_he_folga_compensada: 100,
+        calcular_dsr_horista: false,
+        grade_semanal_minutos: undefined,
+        regra_he: {
+          ...baseComum.regra_he,
+          domingo_he_100: false, // Art. 59-A § único CLT: domingos e feriados compensados na 12x36
+          feriado_he_100: false
+        },
+        regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
+      };
+  }
+}
+
+/**
+ * Garante defaults legais seguros em configurações legadas já salvas no banco (retrocompatibilidade 100%).
+ */
+export function normalizarConfigPonto(config: DPConfigPontoFuncionario): DPConfigPontoFuncionario {
+  const escalaInferida: DPEscalaPonto =
+    config.escala_tipo ||
+    (config.tipo_jornada === 'horista_flexivel'
+      ? config.jornada_diaria_minutos >= 420
+        ? 'horista_8h'
+        : 'horista_flexivel'
+      : '5x2_fixa');
+
+  const ehHorista =
+    config.tipo_jornada === 'horista_flexivel' ||
+    config.tipo_remuneracao === 'horista' ||
+    escalaInferida === 'horista_flexivel' ||
+    escalaInferida === 'horista_8h';
+
+  return {
+    ...config,
+    escala_tipo: escalaInferida,
+    folgas_minimas_semana:
+      config.folgas_minimas_semana ??
+      (escalaInferida === '5x2_fixa' || escalaInferida === '5x2_rotativa'
+        ? 2
+        : escalaInferida === '12x36'
+        ? 3
+        : 1),
+    carga_semanal_minutos: config.carga_semanal_minutos ?? (ehHorista && config.jornada_diaria_minutos <= 360 ? 2160 : 2640),
+    fator_he_folga_compensada: config.fator_he_folga_compensada ?? 50,
+    setimo_dia_he_100: config.setimo_dia_he_100 !== false,
+    intervalo_minimo_acima_6h_min: config.intervalo_minimo_acima_6h_min ?? 60,
+    calcular_dsr_horista: config.calcular_dsr_horista ?? ehHorista,
+    calcular_reflexo_dsr_he: config.calcular_reflexo_dsr_he ?? true,
+    regra_vr: { ...config.regra_vr },
+    regra_he: { ...config.regra_he },
+    adicional_noturno: { ...config.adicional_noturno },
+    grade_semanal_minutos: config.grade_semanal_minutos
+      ? { ...config.grade_semanal_minutos }
+      : undefined
+  };
+}
+
 /**
  * Gera configuração padrão de ponto a partir dos dados já existentes do funcionário.
  */
 export function criarConfigPontoPadrao(func?: Partial<DPFuncionario>): DPConfigPontoFuncionario {
   if (func?.config_ponto) {
-    return {
-      ...func.config_ponto,
-      regra_vr: { ...func.config_ponto.regra_vr },
-      regra_he: { ...func.config_ponto.regra_he },
-      adicional_noturno: { ...func.config_ponto.adicional_noturno }
-    };
+    return normalizarConfigPonto(func.config_ponto);
   }
 
   const jornadaTexto = (func?.jornada_trabalho || '').toLowerCase();
+  const eh12x36 = jornadaTexto.includes('12x36') || jornadaTexto.includes('12 x 36');
+  if (eh12x36) return criarPresetEscalaPonto('12x36');
+
+  const eh6x1 = jornadaTexto.includes('6x1') || jornadaTexto.includes('6 x 1') || jornadaTexto.includes('sabado') || jornadaTexto.includes('sábado');
   const ehHorista =
     func?.tipo_contrato === 'Intermitente' ||
     jornadaTexto.includes('horista') ||
@@ -222,41 +498,19 @@ export function criarConfigPontoPadrao(func?: Partial<DPFuncionario>): DPConfigP
     jornadaTexto.includes('36h');
 
   const salario = Number(func?.salario_base) || 0;
-  const divisor = ehHorista ? 180 : 220;
+  const valorHoraDetectado = ehHorista && salario > 0 && salario <= 150 ? salario : undefined;
 
-  return {
-    tipo_jornada: ehHorista ? 'horista_flexivel' : 'mensalista_fixa',
-    tipo_remuneracao: ehHorista && salario > 0 && salario <= 150 ? 'horista' : 'mensal',
-    valor_hora: ehHorista && salario > 0 && salario <= 150 ? salario : undefined,
-    divisor_mensal: divisor,
-    jornada_diaria_minutos: ehHorista ? 355 : 480, // 05:55 para horista 6h / 08:00 para mensalista 44h
-    pausa_padrao_minutos: ehHorista ? 15 : 60,
-    descontar_pausa_sem_batida: true,
-    jornada_minima_para_pausa_minutos: 240, // 04:00 (Art. 71 §1º CLT: pausa 15 min acima de 4h)
-    tolerancia_clt_ativa: true,
-    horario_habitual_entrada: ehHorista ? '10:00' : '08:00',
-    horario_habitual_saida: ehHorista ? '15:55' : '17:00',
-    regra_vr: {
-      ativo: true,
-      gatilho_minutos: 360, // > 06:00 gera 1 VR
-      base_calculo: 'bruto',
-      aplicar_tolerancia_clt_vr: false,
-      valor_unitario: 25
-    },
-    regra_he: {
-      percentual_he_1: 50,
-      percentual_he_2: 100,
-      limite_diario_he_1_minutos: undefined,
-      domingo_he_100: true,
-      feriado_he_100: true
-    },
-    adicional_noturno: {
-      ativo: true,
-      percentual: 20,
-      inicio_minutos: 1320, // 22:00
-      fim_minutos: 300, // 05:00
-      reducao_hora_noturna: true, // 52m30s
-      prorrogacao_pos_05h: true
-    }
-  };
+  if (ehHorista) {
+    const ehHorista8h = jornadaTexto.includes('8h') || jornadaTexto.includes('7h') || jornadaTexto.includes('44h');
+    return criarPresetEscalaPonto(ehHorista8h ? 'horista_8h' : 'horista_flexivel', {
+      tipo_remuneracao: valorHoraDetectado ? 'horista' : 'mensal',
+      valor_hora: valorHoraDetectado
+    });
+  }
+
+  if (eh6x1) {
+    return criarPresetEscalaPonto('6x1_fixa');
+  }
+
+  return criarPresetEscalaPonto('5x2_fixa');
 }

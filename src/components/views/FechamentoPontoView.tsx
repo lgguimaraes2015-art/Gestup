@@ -28,6 +28,7 @@ import {
   formatarDataBR,
   formatarMinutosParaHHMM,
   normalizarHorarioHHMM,
+  obterLabelEscalaPonto,
   obterNomeDiaSemanaCurto
 } from '@/lib/ponto/timeUtils';
 import { ConfigPontoEditor } from '@/components/ponto/ConfigPontoEditor';
@@ -35,6 +36,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Calendar,
+  CalendarDays,
   CheckCircle2,
   Clock,
   Download,
@@ -47,6 +49,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Scale,
   Settings2,
   ShieldAlert,
   ShieldCheck,
@@ -1199,18 +1202,17 @@ export function FechamentoPontoView() {
 
                 {/* Faixa de Regra Aplicada ao Colaborador Atual */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-700">
                     <span className="font-extrabold text-slate-900">{apuracaoAtiva.funcionario_nome}</span>
-                    <span>
-                      Regime:{' '}
-                      <strong>
-                        {apuracaoAtiva.config_aplicada.tipo_jornada === 'horista_flexivel'
-                          ? 'Horista Flexível (Batida Real)'
-                          : 'Mensalista Fixa'}
-                      </strong>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-brand-blue-light text-brand-blue font-bold text-[11px]">
+                      <Scale className="w-3 h-3" />
+                      {obterLabelEscalaPonto(apuracaoAtiva.config_aplicada.escala_tipo)}
                     </span>
                     <span>
                       Meta: <strong className="font-mono">{formatarMinutosParaHHMM(apuracaoAtiva.config_aplicada.jornada_diaria_minutos)}</strong>
+                    </span>
+                    <span>
+                      Folgas: <strong>{apuracaoAtiva.config_aplicada.folgas_minimas_semana ?? 1}/sem</strong>
                     </span>
                     <span>
                       Pausa: <strong>{apuracaoAtiva.config_aplicada.pausa_padrao_minutos}m</strong>
@@ -1248,8 +1250,8 @@ export function FechamentoPontoView() {
                 </div>
               </div>
 
-              {/* CARDS DE KPI + PRÉVIA FINANCEIRA */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+              {/* CARDS DE KPI + PRÉVIA FINANCEIRA (COM DSR LEI 605/49 & SÚMULA 172 TST) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
                 <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-subtle">
                   <p className="text-[11px] font-bold uppercase text-slate-400">Horas Normais</p>
                   <p className="text-xl font-extrabold font-mono text-slate-900 mt-1">
@@ -1284,6 +1286,28 @@ export function FechamentoPontoView() {
                   </p>
                 </div>
 
+                <div
+                  className="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-4 shadow-subtle"
+                  title={`Calendário do mês: ${apuracaoAtiva.resumo.dias_uteis_mes ?? '-'} dias úteis / ${apuracaoAtiva.resumo.domingos_feriados_mes ?? '-'} domingos e feriados (Lei 605/49 + Súmula 172 TST)`}
+                >
+                  <p className="text-[11px] font-bold uppercase text-emerald-700">DSR + Reflexos</p>
+                  <p className="text-lg font-extrabold text-emerald-900 mt-1">
+                    {fmtBRL(
+                      (apuracaoAtiva.resumo.valor_dsr_normais || 0) +
+                        (apuracaoAtiva.resumo.valor_dsr_reflexo || 0)
+                    )}
+                  </p>
+                  <p className="text-[10px] font-semibold text-emerald-800/80 mt-0.5 leading-tight">
+                    {(apuracaoAtiva.resumo.valor_dsr_normais || 0) > 0
+                      ? `Hor.: ${fmtBRL(apuracaoAtiva.resumo.valor_dsr_normais || 0)} • `
+                      : ''}
+                    Refl.: {fmtBRL(apuracaoAtiva.resumo.valor_dsr_reflexo || 0)}
+                    {apuracaoAtiva.resumo.dias_uteis_mes
+                      ? ` (${apuracaoAtiva.resumo.domingos_feriados_mes}/${apuracaoAtiva.resumo.dias_uteis_mes})`
+                      : ''}
+                  </p>
+                </div>
+
                 <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-subtle">
                   <p className="text-[11px] font-bold uppercase text-amber-600">Vale-Refeição</p>
                   <p className="text-xl font-extrabold font-mono text-amber-700 mt-1">
@@ -1304,16 +1328,46 @@ export function FechamentoPontoView() {
                   </p>
                 </div>
 
-                <div className="bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white rounded-2xl p-4 shadow-sm">
+                <div className="bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white rounded-2xl p-4 shadow-sm col-span-2 sm:col-span-1">
                   <p className="text-[11px] font-bold uppercase text-emerald-300">Prévia Estimada</p>
                   <p className="text-lg sm:text-xl font-extrabold text-white mt-1">
                     {fmtBRL(apuracaoAtiva.resumo.valor_total_estimado)}
                   </p>
                   <p className="text-[11px] text-slate-300 mt-0.5">
-                    {apuracaoAtiva.resumo.total_dias_trabalhados} dia(s) trabalhado(s)
+                    {apuracaoAtiva.resumo.total_dias_trabalhados} dia(s) • c/ DSR + VR
                   </p>
                 </div>
               </div>
+
+              {/* ALERTA DE PASSIVO TRABALHISTA — INTRAJORNADA SUPRIMIDA (ART. 71 §4º CLT) */}
+              {(apuracaoAtiva.resumo.total_intrajornada_suprimida_min || 0) > 0 && (
+                <div className="p-4 rounded-2xl bg-red-50 border border-red-300 text-red-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                    <div className="text-xs">
+                      <p className="font-extrabold text-red-900">
+                        ⚠️ Passivo Trabalhista Detectado — Intervalo Intrajornada Suprimido (Art. 71 §4º CLT)
+                      </p>
+                      <p className="text-[11px] text-red-800 mt-0.5">
+                        Total de{' '}
+                        <strong className="font-mono">
+                          {formatarMinutosParaHHMM(apuracaoAtiva.resumo.total_intrajornada_suprimida_min || 0)}
+                        </strong>{' '}
+                        de intervalo obrigatório não usufruído na competência (ex.: jornada &gt; 6h sem 1h de almoço).
+                        Valor informativo não somado à folha normal; regularize ou lance verba indenizatória (+50%).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-white border border-red-200 text-right shrink-0">
+                    <span className="block text-[10px] font-bold uppercase text-red-600">
+                      Indenização Estimada (+50%)
+                    </span>
+                    <span className="text-base font-extrabold text-red-700 font-mono">
+                      {fmtBRL(apuracaoAtiva.resumo.passivo_intrajornada_estimado || 0)}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* FAIXA DE AUDITORIA (ALERTAS CRÍTICOS, ATENÇÃO E DIVERGÊNCIAS PONTOMAIS) */}
               {(apuracaoAtiva.resumo.qtd_alertas_criticos > 0 ||
@@ -1337,7 +1391,7 @@ export function FechamentoPontoView() {
                         🔴 {apuracaoAtiva.resumo.qtd_alertas_criticos} Alerta(s) Crítico(s)
                       </p>
                       <p className="text-[11px] opacity-80">
-                        Batida ímpar, interjornada &lt; 11h ou jornada &gt; 10h
+                        Batida ímpar, intrajornada Art. 71, 7º dia OJ 410 ou interjornada &lt; 11h
                       </p>
                     </div>
                   </div>
@@ -1349,7 +1403,7 @@ export function FechamentoPontoView() {
                         🟡 {apuracaoAtiva.resumo.qtd_alertas_atencao} Ponto(s) de Atenção
                       </p>
                       <p className="text-[11px] opacity-80">
-                        Casos-limite VR, feriados trabalhados e horários combinados
+                        Folgas semanais, casos-limite VR, feriados trabalhados e horários combinados
                       </p>
                     </div>
                   </div>
@@ -1367,6 +1421,104 @@ export function FechamentoPontoView() {
                   </div>
                 </div>
               )}
+
+              {/* PAINEL DE AUDITORIA SEMANAL (FOLGAS 5x2 / 6x1, CARGA SEMANAL & DOMINGOS) */}
+              {apuracaoAtiva.resumo.semanas_auditoria &&
+                apuracaoAtiva.resumo.semanas_auditoria.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 shadow-subtle space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CalendarDays className="w-4 h-4 text-brand-blue shrink-0" />
+                        <div>
+                          <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                            Auditoria Semanal de Folgas, Carga &amp; Domingos (CLT / Lei 605/49)
+                          </h4>
+                          <p className="text-[11px] text-slate-500">
+                            Valida automaticamente 1 ou 2 folgas por semana, 7º dia consecutivo (OJ 410 TST) e descanso dominical
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap text-[11px] font-bold">
+                        <span className="px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800">
+                          Domingos Folgados: {apuracaoAtiva.resumo.domingos_folgados_mes ?? 0}
+                        </span>
+                        <span
+                          className={`px-2.5 py-1 rounded-xl border ${
+                            (apuracaoAtiva.resumo.domingos_trabalhados_mes || 0) > 0
+                              ? 'bg-purple-50 border-purple-200 text-purple-800'
+                              : 'bg-slate-50 border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          Domingos Trabalhados: {apuracaoAtiva.resumo.domingos_trabalhados_mes ?? 0}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                      {apuracaoAtiva.resumo.semanas_auditoria.map((sem, idx) => {
+                        const critico = sem.teve_setimo_dia || (sem.folga_insuficiente && sem.dias_trabalhados >= 7);
+                        const atencao = !critico && (sem.folga_insuficiente || sem.teve_falta);
+                        return (
+                          <div
+                            key={`${sem.semana_inicio}-${idx}`}
+                            className={`p-3 rounded-2xl border text-xs space-y-1.5 ${
+                              critico
+                                ? 'bg-red-50/70 border-red-300'
+                                : atencao
+                                ? 'bg-amber-50/70 border-amber-300'
+                                : 'bg-slate-50/70 border-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-mono font-extrabold text-slate-900 text-[11px]">
+                                {sem.label || `${formatarDataBR(sem.semana_inicio).slice(0, 5)} – ${formatarDataBR(sem.semana_fim).slice(0, 5)}`}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                  critico
+                                    ? 'bg-red-600 text-white'
+                                    : atencao
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {critico ? 'Crítico' : atencao ? 'Atenção' : '✓ OK'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] text-slate-600">
+                              <span>Trab.: <strong className="text-slate-900">{sem.dias_trabalhados}d</strong></span>
+                              <span>
+                                Folgas:{' '}
+                                <strong
+                                  className={
+                                    sem.folga_insuficiente ? 'text-red-700' : 'text-emerald-700'
+                                  }
+                                >
+                                  {sem.folgas_cumpridas}/{sem.folgas_exigidas}
+                                </strong>
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] text-slate-600">
+                              <span>Carga:</span>
+                              <span className="font-mono font-bold text-slate-800">
+                                {formatarMinutosParaHHMM(sem.total_liquido_min)} / {formatarMinutosParaHHMM(sem.carga_semanal_meta_min)}
+                              </span>
+                            </div>
+
+                            {sem.alerta_resumo && (
+                              <p className="text-[10px] font-semibold text-red-800 leading-tight pt-1 border-t border-black/5">
+                                {sem.alerta_resumo}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
               {/* TABELA ANALÍTICA DIA A DIA */}
               <div className="bg-white border border-slate-200 rounded-3xl shadow-subtle overflow-hidden">
@@ -1477,6 +1629,23 @@ export function FechamentoPontoView() {
                                   ★ {dia.feriado_nome}
                                 </p>
                               )}
+                              <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                                {dia.tipo_dia === 'folga_escala' && (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
+                                    Folga Escala
+                                  </span>
+                                )}
+                                {dia.tipo_dia === 'dsr' && !dia.eh_feriado && (
+                                  <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-700 text-[9px] font-extrabold">
+                                    DSR
+                                  </span>
+                                )}
+                                {(dia.dias_consecutivos_trabalhados || 0) >= 7 && (
+                                  <span className="px-1.5 py-0.2 rounded bg-red-600 text-white text-[9px] font-extrabold">
+                                    {dia.dias_consecutivos_trabalhados}º dia!
+                                  </span>
+                                )}
+                              </div>
                             </td>
 
                             {/* Batidas */}

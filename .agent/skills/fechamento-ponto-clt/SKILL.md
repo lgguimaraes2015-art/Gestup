@@ -44,19 +44,38 @@ description: Diretrizes imutáveis, arquitetura determinística em minutos intei
    - Janela padrão `22:00` (`1320`) às `05:00` (`300`), configurável.
    - Suporte à **hora noturna reduzida** (`52m30s` → fator `60 / 52.5 = 8 / 7`) e à **prorrogação após 05:00** (Súmula 60, II, TST) quando a jornada cumprida integralmente no período noturno estende-se após as 05h.
 
-## 5. Trava de Segurança & Auditoria Obrigatória
+## 5. Escalas CLT, Folgas Semanais, Intrajornada & DSR (Blindagem Jurídica)
+- **7 Escalas Nativas (`DPEscalaPonto`):**
+  - `horista_flexivel` (< 6h/dia, pausa 15 min, DSR horista + reflexo), `horista_8h` (7h–8h/dia com 1h almoço, DSR horista + reflexo), `5x2_fixa` (grade por dia da semana, 2 folgas fixas ex. Sáb/Dom, HE 50% ou 100% no sábado trabalhado), `5x2_rotativa` (2 folgas móveis/semana), `6x1_fixa` (grade por dia ex. Seg–Sex 08:00 + Sáb 04:00, Dom DSR), `6x1_rotativa` (1 folga móvel/semana), `12x36` (Art. 59-A CLT, teto diário 12h, domingos/feriados compensados por padrão).
+- **Intervalo Intrajornada Mínimo (Art. 71, caput, §1º e §4º CLT):**
+  - Jornada líquida `> 06:00`: exige intervalo mínimo de `60 min` (ou `30 min` mediante CCT/ACT — Art. 611-A, III CLT).
+  - Jornada líquida `> 04:00` até `06:00`: exige intervalo mínimo de `15 min`.
+  - Qualquer supressão dispara alerta crítico `INTRAJORNADA_SUPRIMIDA` e calcula o **passivo indenizatório informativo** (`(minutos_suprimidos / 60) * valor_hora * 1.5`), exibido separadamente da folha normal.
+- **7º Dia Consecutivo Trabalhado (OJ 410 SDI-1 TST / Art. 67 CLT):**
+  - Rastreia sequência real de dias consecutivos trabalhados (respeitando lacunas de calendário). Ao atingir o 7º dia sem folga, dispara alerta crítico `SETIMO_DIA_CONSECUTIVO` e aloca as horas em HE 100% (configurável).
+- **Auditoria Semanal de Folgas & Domingos (`semanas_auditoria`):**
+  - Agrupa dias por semana calendário (Seg–Dom), conferindo se `dias_trabalhados > 7 - folgas_minimas_semana` (zero falsos positivos em semanas parciais de virada de mês) e contabilizando domingos folgados × trabalhados no mês.
+- **DSR Legal (Lei 605/49 Art. 7º + Súmula 172 TST):**
+  - Calendário mensal exato (`calcularCalendarioDSRMes`): sábados contam como dias úteis; domingos + feriados em dias não-domingo compõem o numerador.
+  - **DSR Horista (`valor_dsr_normais`):** aplicado sobre horas normais de horistas (`valorNormais * (domingosEFeriados / diasUteis)`).
+  - **Reflexo DSR (`valor_dsr_reflexo`):** aplicado sobre `(HE 50% + HE 100% + Adicional Noturno) * (domingosEFeriados / diasUteis)` tanto para horistas quanto para mensalistas.
+
+## 6. Trava de Segurança & Auditoria Obrigatória
 - **Erros Críticos (🔴):**
   - Batida ímpar (entrada sem saída ou vice-versa).
   - Interjornada menor que **11 horas** (`660 min`) entre a última saída do dia anterior e a primeira entrada do dia seguinte (Art. 66 CLT).
-  - Jornada diária líquida acima de **10 horas** (`600 min`, Art. 59 CLT).
+  - Jornada diária líquida acima de **10 horas** (`600 min`, Art. 59 CLT) — ou **12 horas** (`720 min`, Art. 59-A CLT) na escala `12x36`.
+  - Supressão de intervalo intrajornada obrigatório (Art. 71 §4º CLT).
+  - 7º dia consecutivo trabalhado sem folga (OJ 410 SDI-1 TST).
 - **Pontos de Atenção (🟡):**
   - Caso limite de VR (tempo base dentro de ±10 min do gatilho de VR, ex.: `05:55` a `06:10`).
   - Horário combinado (desvio relevante em relação ao horário habitual cadastrado).
-  - Feriado trabalhado.
+  - Feriado trabalhado / Trabalho em folga fixa da escala.
+  - Falta autônoma em dia útil da grade fixa (com alerta de impacto no DSR — Art. 6º Lei 605/49) e folgas semanais insuficientes.
   - Divergência relevante entre o cálculo do Pontomais e o Motor CLT.
 - **Ajuste Manual Auditável:**
   - Qualquer edição de batida, marcação de "Horário Combinado / Sem Falta" ou override manual de VR exige registro de **justificativa**, **autor** e **timestamp**, preservando sempre os dados originais do Pontomais.
 
-## 6. Regra de Preservação de Dados & Testes
+## 7. Regra de Preservação de Dados & Testes
 - Nunca alterar ou limpar dados já salvos em `gestup_state` (PostgreSQL Neon).
-- Todo ajuste no motor `src/lib/ponto/cltEngine.ts` deve passar integralmente pela suíte `npm run test` (`src/lib/ponto/__tests__/cltEngine.test.ts`), incluindo obrigatoriamente os 4 cenários reais de horista (rotina `10:00–15:55`, pausa `15 min`, gatilho VR `> 06:00`).
+- Todo ajuste no motor `src/lib/ponto/cltEngine.ts` deve passar integralmente pela suíte `npm run test` (`src/lib/ponto/__tests__/cltEngine.test.ts`), incluindo os 4 cenários reais de horista e todos os cenários de escalas `5x2`, `6x1`, `12x36`, intrajornada Art. 71, 7º dia OJ 410 e DSR Lei 605/49.

@@ -10,12 +10,14 @@ import {
 } from '@/types';
 import { buscarFeriadoNaData, calcularCalendarioDSRMes } from './feriadosBrasil';
 import {
+  adicionarDiasISO,
   arredondarMoeda,
   diferencaDiasISO,
   formatarDataBR,
   formatarMinutosParaHHMM,
   normalizarConfigPonto,
   obterDiaSemanaNumero,
+  obterSemanaCicloParaData,
   parseHorarioParaMinutos
 } from './timeUtils';
 
@@ -175,9 +177,11 @@ export function calcularValorHoraBase(
 }
 
 /**
- * Determina a meta diária (em minutos inteiros) e a classificação legal do dia conforme a escala do colaborador.
+ * Determina a meta diária (em minutos inteiros) e a classificação legal do dia conforme a escala do colaborador
+ * (suportando Escala Cíclica contínua A/B/C/D com data-âncora, Grade Fixa 5x2/6x1 e escalas rotativas/horistas).
  */
 function classificarDiaNaEscala(params: {
+  dataISO: string;
   diaSemanaNum: number; // 0=Dom .. 6=Sáb
   ehFeriado: boolean;
   config: DPConfigPontoFuncionario;
@@ -185,16 +189,74 @@ function classificarDiaNaEscala(params: {
   tipoDia: 'util' | 'folga_escala' | 'dsr' | 'feriado';
   metaDiaMin: number;
   usaGradeFixa: boolean;
+  usaCicloEscala: boolean;
+  semanaCicloLabel?: string;
+  previstoEscala?: 'trabalho' | 'folga';
+  metaTrabalhoPadraoDiaMin: number; // Meta aplicável se o colaborador trabalhar num dia de folga trocada
 } {
-  const { diaSemanaNum, ehFeriado, config } = params;
+  const { dataISO, diaSemanaNum, ehFeriado, config } = params;
   const ehDomingo = diaSemanaNum === 0;
   const escala = config.escala_tipo;
+
+  // 1. Escala Cíclica Contínua (ex.: The Black 4 semanas A->B->C->D com data-âncora)
+  const infoCiclo = obterSemanaCicloParaData(dataISO, config.ciclo_escala);
+  if (infoCiclo) {
+    // Descobre a meta padrão daquele dia da semana no ciclo (ex.: Sex/Sáb 360 min, Dom–Qui 330 min)
+    // caso o dia atual seja folga trocada pelo gestor.
+    const key = diaSemanaNum as 0 | 1 | 2 | 3 | 4 | 5 | 6;
+    const metaPadraoDiaCiclo =
+      config.ciclo_escala?.semanas
+        .map((s) => Number(s.grade[key] || 0))
+        .find((m) => m > 0) || Math.max(0, config.jornada_diaria_minutos);
+
+    if (ehFeriado) {
+      return {
+        tipoDia: 'feriado',
+        metaDiaMin: 0,
+        usaGradeFixa: true,
+        usaCicloEscala: true,
+        semanaCicloLabel: infoCiclo.semana.label,
+        previstoEscala: infoCiclo.ehFolgaPrevista ? 'folga' : 'trabalho',
+        metaTrabalhoPadraoDiaMin: metaPadraoDiaCiclo
+      };
+    }
+
+    if (infoCiclo.ehFolgaPrevista) {
+      return {
+        tipoDia: ehDomingo ? 'dsr' : 'folga_escala',
+        metaDiaMin: 0,
+        usaGradeFixa: true,
+        usaCicloEscala: true,
+        semanaCicloLabel: infoCiclo.semana.label,
+        previstoEscala: 'folga',
+        metaTrabalhoPadraoDiaMin: metaPadraoDiaCiclo
+      };
+    }
+
+    return {
+      tipoDia: 'util',
+      metaDiaMin: infoCiclo.metaDiaMin,
+      usaGradeFixa: true,
+      usaCicloEscala: true,
+      semanaCicloLabel: infoCiclo.semana.label,
+      previstoEscala: 'trabalho',
+      metaTrabalhoPadraoDiaMin: infoCiclo.metaDiaMin
+    };
+  }
+
+  // 2. Grade Semanal Fixa (5x2 fixa / 6x1 fixa)
   const usaGradeFixa =
     Boolean(config.grade_semanal_minutos) &&
     (escala === '5x2_fixa' || escala === '6x1_fixa');
 
   if (ehFeriado) {
-    return { tipoDia: 'feriado', metaDiaMin: 0, usaGradeFixa };
+    return {
+      tipoDia: 'feriado',
+      metaDiaMin: 0,
+      usaGradeFixa,
+      usaCicloEscala: false,
+      metaTrabalhoPadraoDiaMin: Math.max(0, config.jornada_diaria_minutos)
+    };
   }
 
   if (usaGradeFixa && config.grade_semanal_minutos) {
@@ -204,20 +266,39 @@ function classificarDiaNaEscala(params: {
       return {
         tipoDia: ehDomingo ? 'dsr' : 'folga_escala',
         metaDiaMin: 0,
-        usaGradeFixa: true
+        usaGradeFixa: true,
+        usaCicloEscala: false,
+        previstoEscala: 'folga',
+        metaTrabalhoPadraoDiaMin: Math.max(0, config.jornada_diaria_minutos)
       };
     }
-    return { tipoDia: 'util', metaDiaMin: metaGrade, usaGradeFixa: true };
+    return {
+      tipoDia: 'util',
+      metaDiaMin: metaGrade,
+      usaGradeFixa: true,
+      usaCicloEscala: false,
+      previstoEscala: 'trabalho',
+      metaTrabalhoPadraoDiaMin: metaGrade
+    };
   }
 
   if (ehDomingo && config.regra_he.domingo_he_100) {
-    return { tipoDia: 'dsr', metaDiaMin: 0, usaGradeFixa: false };
+    return {
+      tipoDia: 'dsr',
+      metaDiaMin: 0,
+      usaGradeFixa: false,
+      usaCicloEscala: false,
+      previstoEscala: 'folga',
+      metaTrabalhoPadraoDiaMin: Math.max(0, config.jornada_diaria_minutos)
+    };
   }
 
   return {
     tipoDia: 'util',
     metaDiaMin: Math.max(0, config.jornada_diaria_minutos),
-    usaGradeFixa: false
+    usaGradeFixa: false,
+    usaCicloEscala: false,
+    metaTrabalhoPadraoDiaMin: Math.max(0, config.jornada_diaria_minutos)
   };
 }
 
@@ -231,13 +312,15 @@ export function apurarDiaCLT(params: {
   empresaId?: string;
   diaAnteriorInfo?: { data: string; ultimaSaidaAbs: number } | null;
   diasConsecutivosTrabalhados?: number;
+  trocaRecebidaDe?: { origemData: string; validadoPor?: string } | null;
 }): { apurado: PontoDiaApurado; ultimaSaidaAbs: number | null } {
   const {
     dia,
     feriadosCustom = [],
     empresaId,
     diaAnteriorInfo,
-    diasConsecutivosTrabalhados = 0
+    diasConsecutivosTrabalhados = 0,
+    trocaRecebidaDe = null
   } = params;
   const config = normalizarConfigPonto(params.config);
   const ajuste = dia.ajuste_manual;
@@ -246,7 +329,16 @@ export function apurarDiaCLT(params: {
   const ehDomingo = diaSemanaNum === 0;
   const feriadoObj = buscarFeriadoNaData(dia.data, feriadosCustom, empresaId);
   const ehFeriado = Boolean(feriadoObj);
-  const { tipoDia, metaDiaMin, usaGradeFixa } = classificarDiaNaEscala({
+  const {
+    tipoDia,
+    metaDiaMin,
+    usaGradeFixa,
+    usaCicloEscala,
+    semanaCicloLabel,
+    previstoEscala,
+    metaTrabalhoPadraoDiaMin
+  } = classificarDiaNaEscala({
+    dataISO: dia.data,
     diaSemanaNum,
     ehFeriado,
     config
@@ -279,6 +371,9 @@ export function apurarDiaCLT(params: {
         eh_feriado: ehFeriado,
         feriado_nome: feriadoObj?.nome,
         tipo_dia: tipoDia,
+        semana_ciclo_label: semanaCicloLabel,
+        previsto_escala: previstoEscala,
+        status_auditoria_escala: 'conforme',
         meta_dia_min: metaDiaMin,
         intrajornada_suprimida_min: 0,
         dias_consecutivos_trabalhados: diasConsecutivosTrabalhados,
@@ -304,30 +399,64 @@ export function apurarDiaCLT(params: {
     };
   }
 
-  // Dia sem batidas (folga da escala, DSR, feriado não trabalhado ou falta em dia útil)
+  // Dia sem batidas (folga da escala, DSR, feriado não trabalhado ou falta em dia previsto como TRABALHA)
   if (segmentos.length === 0) {
     let faltaDia = 0;
+    let statusAuditoriaEscala: PontoDiaApurado['status_auditoria_escala'] = 'conforme';
+    let folgaTrocadaRelacionadaData: string | undefined;
+    let validadoPor: string | undefined = ajuste?.validado_por;
 
-    if (
-      !ajuste?.desconsiderar_dia &&
-      !ajuste?.horario_combinado_sem_falta &&
-      config.tipo_jornada === 'mensalista_fixa' &&
+    const ehDiaTrabalhoPrevisto =
       tipoDia === 'util' &&
-      !ehFeriado
-    ) {
-      if (usaGradeFixa && metaDiaMin > 0) {
-        // Na grade semanal fixa (5x2 fixa / 6x1 fixa), dia útil sem marcação é falta autônoma do motor CLT
-        faltaDia = metaDiaMin;
+      !ehFeriado &&
+      ((usaGradeFixa && metaDiaMin > 0) ||
+        (config.tipo_jornada === 'mensalista_fixa' &&
+          !ehDomingo &&
+          dia.pontomais_original.faltantes_min > 0 &&
+          config.escala_tipo !== '12x36'));
+
+    const monitoraFaltaNaEscala =
+      ehDiaTrabalhoPrevisto &&
+      (config.tipo_jornada === 'mensalista_fixa' || usaCicloEscala);
+
+    if (monitoraFaltaNaEscala) {
+      if (trocaRecebidaDe || ajuste?.decisao_falta === 'folga_compensada_troca') {
+        // Dia útil virou folga compensada pela troca validada pelo gestor
+        faltaDia = 0;
+        statusAuditoriaEscala = 'folga_trocada_destino';
+        folgaTrocadaRelacionadaData = trocaRecebidaDe?.origemData;
+        validadoPor = trocaRecebidaDe?.validadoPor || ajuste?.validado_por || ajuste?.alterado_por;
+      } else if (
+        ajuste?.decisao_falta === 'falta_justificada_atestado' ||
+        ajuste?.horario_combinado_sem_falta ||
+        ajuste?.desconsiderar_dia
+      ) {
+        faltaDia = 0;
+        statusAuditoriaEscala = 'falta_justificada';
+        validadoPor = ajuste?.validado_por || ajuste?.alterado_por;
+      } else if (ajuste?.decisao_falta === 'falta_injustificada_perde_dsr') {
+        // Para mensalista desconta horas da meta; para horista não desconta em duplicidade (já recebe 0h no dia), apenas sinaliza perda de DSR!
+        faltaDia = config.tipo_jornada === 'mensalista_fixa' ? metaDiaMin : 0;
+        statusAuditoriaEscala = 'falta_injustificada_dsr';
+        validadoPor = ajuste?.validado_por || ajuste?.alterado_por;
+        alertas.push({
+          id: `${dia.data}-falta-injustificada-dsr`,
+          nivel: 'atencao',
+          codigo: 'FALTA_DIA_UTIL',
+          titulo: `Falta injustificada confirmada (${validadoPor || 'Gestor'}) — Perda de DSR (Art. 6º Lei 605/49)`,
+          detalhe: `Previsto como TRABALHA (${semanaCicloLabel || 'Escala'}, meta ${formatarMinutosParaHHMM(metaDiaMin)}). Falta injustificada confirmada gera impacto no DSR da semana.`
+        });
+      } else {
+        // Pendente de validação do gestor
+        faltaDia = config.tipo_jornada === 'mensalista_fixa' ? metaDiaMin : 0;
+        statusAuditoriaEscala = 'falta_pendente_validacao';
         alertas.push({
           id: `${dia.data}-falta-dia-util`,
           nivel: 'atencao',
           codigo: 'FALTA_DIA_UTIL',
-          titulo: `Dia útil sem marcação — Falta ${formatarMinutosParaHHMM(faltaDia)}`,
-          detalhe:
-            'Previsto na grade da escala sem batidas registradas. Confira se é falta injustificada (impacta DSR da semana — Art. 6º Lei 605/49), atestado médico ou folga trocada.'
+          titulo: `Falta em dia de TRABALHA (${semanaCicloLabel || 'Escala'}) — Aviso de perda de DSR`,
+          detalhe: `Dia previsto como TRABALHA (meta ${formatarMinutosParaHHMM(metaDiaMin)}) sem batidas registradas. Valide se é falta injustificada (perda de DSR — Art. 6º Lei 605/49), atestado médico ou folga trocada.`
         });
-      } else if (!ehDomingo && dia.pontomais_original.faltantes_min > 0 && config.escala_tipo !== '12x36') {
-        faltaDia = metaDiaMin;
       }
     }
 
@@ -337,7 +466,12 @@ export function apurarDiaCLT(params: {
         eh_domingo: ehDomingo,
         eh_feriado: ehFeriado,
         feriado_nome: feriadoObj?.nome,
-        tipo_dia: tipoDia,
+        tipo_dia: statusAuditoriaEscala === 'folga_trocada_destino' ? 'folga_escala' : tipoDia,
+        semana_ciclo_label: semanaCicloLabel,
+        previsto_escala: previstoEscala,
+        status_auditoria_escala: statusAuditoriaEscala,
+        folga_trocada_relacionada_data: folgaTrocadaRelacionadaData,
+        validado_por: validadoPor,
         meta_dia_min: metaDiaMin,
         intrajornada_suprimida_min: 0,
         dias_consecutivos_trabalhados: 0,
@@ -357,6 +491,8 @@ export function apurarDiaCLT(params: {
         vr_motivo:
           ajuste?.forcar_vr === 'pagar'
             ? 'VR liberado manualmente (ajuste)'
+            : statusAuditoriaEscala === 'folga_trocada_destino'
+            ? `Folga compensada por troca (${folgaTrocadaRelacionadaData ? formatarDataBR(folgaTrocadaRelacionadaData) : 'validada'})`
             : tipoDia === 'folga_escala'
             ? 'Folga da escala'
             : tipoDia === 'dsr'
@@ -488,17 +624,50 @@ export function apurarDiaCLT(params: {
     });
   }
 
-  // Alerta de trabalho em dia de folga fixa da escala (ex.: Sábado na 5x2)
-  const trabalhouEmFolgaEscala = tipoDia === 'folga_escala';
-  if (trabalhouEmFolgaEscala) {
-    const fatorFolga = config.fator_he_folga_compensada ?? 50;
-    alertas.push({
-      id: `${dia.data}-folga-trabalhada`,
-      nivel: 'atencao',
-      codigo: 'FOLGA_TRABALHADA',
-      titulo: `Trabalho em dia de folga da escala (HE ${fatorFolga}%)`,
-      detalhe: `Dia previsto como folga na escala (${config.escala_tipo}). Todas as ${formatarMinutosParaHHMM(tempoLiquidoMin)} líquidas foram classificadas em HE ${fatorFolga}% conforme regra configurada.`
-    });
+  // Auditoria de trabalho em dia de folga da escala (ou domingo de folga no ciclo A/B/C/D) + Decisão do Gestor (Luiz/Igor)
+  const eraFolgaPrevista =
+    tipoDia === 'folga_escala' || (tipoDia === 'dsr' && usaGradeFixa);
+  let statusAuditoriaEscala: PontoDiaApurado['status_auditoria_escala'] = 'conforme';
+  let folgaTrocadaRelacionadaData: string | undefined;
+  let validadoPor: string | undefined = ajuste?.validado_por;
+  let trabalhouEmFolgaEfetiva = false;
+  let ehDomingoFolgaEfetiva = false;
+  let metaEfetivaDoDiaMin = metaDiaMin;
+
+  if (eraFolgaPrevista) {
+    if (ajuste?.decisao_folga === 'folga_trocada') {
+      // Gestor confirmou que a folga foi trocada para outra data -> apura como dia normal (sem HE de folga!)
+      statusAuditoriaEscala = 'folga_trocada_origem';
+      folgaTrocadaRelacionadaData = ajuste.folga_trocada_para_data;
+      validadoPor = ajuste.validado_por || ajuste.alterado_por;
+      trabalhouEmFolgaEfetiva = false;
+      metaEfetivaDoDiaMin = metaTrabalhoPadraoDiaMin;
+    } else if (ajuste?.decisao_folga === 'confirmada_he_folga') {
+      statusAuditoriaEscala = 'folga_trabalhada_confirmada';
+      validadoPor = ajuste.validado_por || ajuste.alterado_por;
+      trabalhouEmFolgaEfetiva = true;
+      ehDomingoFolgaEfetiva = ehDomingo;
+      const fatorFolga = ehDomingo ? config.regra_he.percentual_he_2 || 100 : (config.fator_he_folga_compensada ?? 50);
+      alertas.push({
+        id: `${dia.data}-folga-trabalhada-ok`,
+        nivel: 'atencao',
+        codigo: 'FOLGA_TRABALHADA',
+        titulo: `Folga trabalhada confirmada por ${validadoPor || 'Gestor'} (HE ${fatorFolga}%)`,
+        detalhe: `Confirmado que era dia de folga (${semanaCicloLabel || config.escala_tipo}) e não houve troca. Todas as ${formatarMinutosParaHHMM(tempoLiquidoMin)} líquidas alocadas em HE ${fatorFolga}%.`
+      });
+    } else {
+      statusAuditoriaEscala = 'folga_trabalhada_pendente';
+      trabalhouEmFolgaEfetiva = true;
+      ehDomingoFolgaEfetiva = ehDomingo;
+      const fatorFolga = ehDomingo ? config.regra_he.percentual_he_2 || 100 : (config.fator_he_folga_compensada ?? 50);
+      alertas.push({
+        id: `${dia.data}-folga-trabalhada`,
+        nivel: 'atencao',
+        codigo: 'FOLGA_TRABALHADA',
+        titulo: `Trabalhou na folga (${semanaCicloLabel || 'Escala'}) — Validar se houve troca (HE ${fatorFolga}%)`,
+        detalhe: `Dia programado como FOLGA (${semanaCicloLabel || config.escala_tipo}). Valide no painel de auditoria se ela realmente trabalhou na folga (HE ${fatorFolga}%) ou se a folga foi trocada para outro dia.`
+      });
+    }
   }
 
   // Alerta informativo: Horário Combinado (desvio > 30 min da rotina habitual de entrada)
@@ -524,11 +693,13 @@ export function apurarDiaCLT(params: {
 
   const vaiTudoParaHE100 =
     (ehFeriado && config.regra_he.feriado_he_100) ||
-    (ehDomingo && config.regra_he.domingo_he_100) ||
+    (ehDomingo && config.regra_he.domingo_he_100 && statusAuditoriaEscala !== 'folga_trocada_origem') ||
+    ehDomingoFolgaEfetiva ||
     (ehSetimoDiaConsecutivo && config.setimo_dia_he_100 !== false) ||
-    (trabalhouEmFolgaEscala && config.fator_he_folga_compensada === 100);
+    (trabalhouEmFolgaEfetiva && config.fator_he_folga_compensada === 100);
 
-  const vaiTudoParaHE50 = trabalhouEmFolgaEscala && config.fator_he_folga_compensada !== 100;
+  const vaiTudoParaHE50 =
+    !vaiTudoParaHE100 && trabalhouEmFolgaEfetiva && config.fator_he_folga_compensada !== 100;
 
   if (vaiTudoParaHE100) {
     he100Min = tempoLiquidoMin;
@@ -541,7 +712,7 @@ export function apurarDiaCLT(params: {
       he50Min = tempoLiquidoMin;
     }
   } else {
-    const metaDiariaMin = Math.max(0, metaDiaMin);
+    const metaDiariaMin = Math.max(0, metaEfetivaDoDiaMin);
     const diferenca = tempoLiquidoMin - metaDiariaMin;
 
     // Tolerância Art. 58 §1º da CLT (5 min por batida, limite 10 min diários)
@@ -669,8 +840,13 @@ export function apurarDiaCLT(params: {
       eh_domingo: ehDomingo,
       eh_feriado: ehFeriado,
       feriado_nome: feriadoObj?.nome,
-      tipo_dia: tipoDia,
-      meta_dia_min: metaDiaMin,
+      tipo_dia: statusAuditoriaEscala === 'folga_trocada_origem' ? 'util' : tipoDia,
+      semana_ciclo_label: semanaCicloLabel,
+      previsto_escala: previstoEscala,
+      status_auditoria_escala: statusAuditoriaEscala,
+      folga_trocada_relacionada_data: folgaTrocadaRelacionadaData,
+      validado_por: validadoPor,
+      meta_dia_min: metaEfetivaDoDiaMin,
       intrajornada_suprimida_min: intrajornadaSuprimidaMin,
       dias_consecutivos_trabalhados: diasConsecutivosTrabalhados,
       batidas_efetivas: batidasEfetivas,
@@ -694,15 +870,6 @@ export function apurarDiaCLT(params: {
     },
     ultimaSaidaAbs
   };
-}
-
-function adicionarDiasISO(dataISO: string, deltaDias: number): string {
-  const [a, m, d] = dataISO.split('-').map(Number);
-  const dt = new Date(Date.UTC(a, m - 1, d + deltaDias));
-  const yy = dt.getUTCFullYear();
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(dt.getUTCDate()).padStart(2, '0');
-  return `${yy}-${mm}-${dd}`;
 }
 
 function obterSemanaSegDom(dataISO: string): { inicio: string; fim: string } {
@@ -731,6 +898,17 @@ export function apurarCompetenciaFuncionario(params: {
   const config = normalizarConfigPonto(params.config);
   const empresaEfetiva = empresaId || funcionario?.empresa_id;
   const ordenados = [...diasImportados].sort((a, b) => a.data.localeCompare(b.data));
+
+  // Mapeia trocas de folga validadas pelo gestor (origem -> data destino) para compensação automática no dia destino
+  const mapaFolgasTrocadasDestino = new Map<string, { origemData: string; validadoPor?: string }>();
+  for (const d of ordenados) {
+    if (d.ajuste_manual?.decisao_folga === 'folga_trocada' && d.ajuste_manual.folga_trocada_para_data) {
+      mapaFolgasTrocadasDestino.set(d.ajuste_manual.folga_trocada_para_data, {
+        origemData: d.data,
+        validadoPor: d.ajuste_manual.validado_por || d.ajuste_manual.alterado_por
+      });
+    }
+  }
 
   const diasApurados: PontoDiaApurado[] = [];
   let diaAnteriorInfo: { data: string; ultimaSaidaAbs: number } | null = null;
@@ -765,7 +943,8 @@ export function apurarCompetenciaFuncionario(params: {
       feriadosCustom,
       empresaId: empresaEfetiva,
       diaAnteriorInfo,
-      diasConsecutivosTrabalhados: vaiTrabalhar ? consecutivosTrabalhados : 0
+      diasConsecutivosTrabalhados: vaiTrabalhar ? consecutivosTrabalhados : 0,
+      trocaRecebidaDe: mapaFolgasTrocadasDestino.get(dia.data) || null
     });
     diasApurados.push(apurado);
     diaAnteriorInfo = ultimaSaidaAbs !== null ? { data: dia.data, ultimaSaidaAbs } : null;
@@ -824,13 +1003,23 @@ export function apurarCompetenciaFuncionario(params: {
     );
 
     const diasTrabalhadosSem = sem.dias.filter((d) => d.tempo_liquido_min > 0).length;
-    const diasComFaltaSem = sem.dias.filter((d) => d.faltas_min > 0 && d.tempo_liquido_min === 0).length;
+    const diasComFaltaSem = sem.dias.filter(
+      (d) =>
+        (d.faltas_min > 0 ||
+          d.status_auditoria_escala === 'falta_injustificada_dsr' ||
+          d.status_auditoria_escala === 'falta_pendente_validacao') &&
+        d.tempo_liquido_min === 0
+    ).length;
     const folgasCumpridas = Math.max(0, diasNoMesNaSemana - diasTrabalhadosSem - diasComFaltaSem);
     const folgaInsuficiente = diasTrabalhadosSem > 7 - folgasExigidas;
     const horasSemanaisMin = sem.dias.reduce((acc, d) => acc + d.tempo_liquido_min, 0);
     const houveSetimoDia = sem.dias.some((d) => (d.dias_consecutivos_trabalhados || 0) >= 7);
-    const domingoTrabalhado = sem.dias.some((d) => d.eh_domingo && d.tempo_liquido_min > 0);
-    const teveFalta = sem.dias.some((d) => d.faltas_min > 0);
+    const teveFalta = sem.dias.some(
+      (d) =>
+        d.faltas_min > 0 ||
+        d.status_auditoria_escala === 'falta_injustificada_dsr' ||
+        d.status_auditoria_escala === 'falta_pendente_validacao'
+    );
 
     const motivosAlerta: string[] = [];
     if (houveSetimoDia) motivosAlerta.push('7º dia consecutivo (OJ 410 TST)');
@@ -894,6 +1083,10 @@ export function apurarCompetenciaFuncionario(params: {
   let totalDiasTrabalhados = 0;
   let totalVrs = 0;
   let totalIntrajornadaSuprimidaMin = 0;
+  let qtdPendenciasGestor = 0;
+  let qtdFaltasPerdaDsr = 0;
+  let qtdFolgasTrabalhadasConfirmadas = 0;
+  let qtdFolgasTrocadas = 0;
   let qtdAlertasCriticos = 0;
   let qtdAlertasAtencao = 0;
   let qtdDivergenciasPontomais = 0;
@@ -907,6 +1100,24 @@ export function apurarCompetenciaFuncionario(params: {
     totalNoturnoMin += d.adicional_noturno_min;
     totalFaltasMin += d.faltas_min;
     totalIntrajornadaSuprimidaMin += d.intrajornada_suprimida_min || 0;
+    if (
+      d.status_auditoria_escala === 'folga_trabalhada_pendente' ||
+      d.status_auditoria_escala === 'falta_pendente_validacao'
+    ) {
+      qtdPendenciasGestor += 1;
+    }
+    if (
+      d.status_auditoria_escala === 'falta_injustificada_dsr' ||
+      d.status_auditoria_escala === 'falta_pendente_validacao'
+    ) {
+      qtdFaltasPerdaDsr += 1;
+    }
+    if (d.status_auditoria_escala === 'folga_trabalhada_confirmada') {
+      qtdFolgasTrabalhadasConfirmadas += 1;
+    }
+    if (d.status_auditoria_escala === 'folga_trocada_origem') {
+      qtdFolgasTrocadas += 1;
+    }
     if (d.tempo_liquido_min > 0) totalDiasTrabalhados += 1;
     if (d.vr_devido) totalVrs += 1;
     if (d.divergencia_pontomais) qtdDivergenciasPontomais += 1;
@@ -988,6 +1199,10 @@ export function apurarCompetenciaFuncionario(params: {
       passivo_intrajornada_estimado: passivoIntrajornadaEstimado,
       domingos_trabalhados_mes: domingosTrabalhadosMes,
       domingos_folgados_mes: domingosFolgadosMes,
+      qtd_pendencias_gestor: qtdPendenciasGestor,
+      qtd_faltas_perda_dsr: qtdFaltasPerdaDsr,
+      qtd_folgas_trabalhadas_confirmadas: qtdFolgasTrabalhadasConfirmadas,
+      qtd_folgas_trocadas: qtdFolgasTrocadas,
       semanas_auditoria: semanasAuditoria,
       qtd_alertas_criticos: qtdAlertasCriticos,
       qtd_alertas_atencao: qtdAlertasAtencao,

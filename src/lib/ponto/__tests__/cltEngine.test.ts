@@ -2,7 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { DPConfigPontoFuncionario, PontoDiaImportado } from '@/types';
 import { apurarCompetenciaFuncionario, apurarDiaCLT } from '../cltEngine';
 import { parseCSVTextoPontomais, conciliarColaboradorAutomatico } from '../pontomaisParser';
-import { criarPresetEscalaPonto, formatarMinutosParaHHMM } from '../timeUtils';
+import {
+  criarPresetEscalaPonto,
+  formatarMinutosParaHHMM,
+  obterSemanaCicloParaData
+} from '../timeUtils';
+import {
+  criarConfigEscalaTheBlackLeticia,
+  criarConfigEscalaTheBlackSamira,
+  detectarPerfilTheBlackV1
+} from '../escalaTheBlack';
 import { calcularCalendarioDSRMes } from '../feriadosBrasil';
 
 /**
@@ -405,5 +414,107 @@ describe('Blindagem Trabalhista CLT — Escalas 5x2, 6x1, 12x36, Horista 8h, Int
     expect(apurado.he_50_min).toBe(0);
     expect(apurado.alertas.some(a => a.codigo === 'JORNADA_ACIMA_10H')).toBe(false);
     expect(apurado.alertas.some(a => a.codigo === 'INTRAJORNADA_SUPRIMIDA')).toBe(false);
+  });
+});
+
+describe('Escala Cíclica Contínua (The Black V1 — Letícia & Samira) + Validação do Gestor', () => {
+  it('detectarPerfilTheBlackV1 identifica apenas Letícia e Samira da The Black e NUNCA toca em Luara', () => {
+    expect(detectarPerfilTheBlackV1({ nome_completo: 'Letícia Souza' }, 'THE BLACK BURGUER')).toBe('leticia');
+    expect(detectarPerfilTheBlackV1({ nome_completo: 'Samira da Silva' }, 'THE BLACK BURGUER')).toBe('samira');
+    expect(detectarPerfilTheBlackV1({ nome_completo: 'Luara Oliveira' }, 'THE BLACK BURGUER')).toBeNull();
+    expect(detectarPerfilTheBlackV1({ nome_completo: 'Letícia Souza' }, 'OUTRA EMPRESA')).toBeNull();
+  });
+
+  it('Ciclo contínuo de 4 semanas (início 30/11/2026) rotaciona A->B->C->D e na 5ª semana (28/12/2026) recomeça na A', () => {
+    const cfgLeticia = criarConfigEscalaTheBlackLeticia();
+    // Sem A: 30/11/2026 (Seg) -> Letícia folga seg e dom
+    const semA = obterSemanaCicloParaData('2026-11-30', cfgLeticia.ciclo_escala);
+    expect(semA?.semana.label).toBe('Semana A');
+    expect(semA?.ehFolgaPrevista).toBe(true);
+
+    // Sem B: 10/12/2026 (Qui) -> Letícia folga seg e qui
+    const semBQui = obterSemanaCicloParaData('2026-12-10', cfgLeticia.ciclo_escala);
+    expect(semBQui?.semana.label).toBe('Semana B');
+    expect(semBQui?.ehFolgaPrevista).toBe(true);
+
+    // Sem C: 15/12/2026 (Ter) -> Letícia folga seg e ter
+    const semCTer = obterSemanaCicloParaData('2026-12-15', cfgLeticia.ciclo_escala);
+    expect(semCTer?.semana.label).toBe('Semana C');
+    expect(semCTer?.ehFolgaPrevista).toBe(true);
+
+    // 5ª semana (28/12/2026 Seg) volta automaticamente para Semana A!
+    const sem5 = obterSemanaCicloParaData('2026-12-28', cfgLeticia.ciclo_escala);
+    expect(sem5?.semana.label).toBe('Semana A');
+    expect(sem5?.ehFolgaPrevista).toBe(true);
+
+    // Próxima semana (04/01/2027 Seg) continua na Semana B!
+    const janSemB = obterSemanaCicloParaData('2027-01-04', cfgLeticia.ciclo_escala);
+    expect(janSemB?.semana.label).toBe('Semana B');
+  });
+
+  it('Meta diferenciada Sex/Sáb (+30 min): Dom–Qui = 05:30 líquido e Sex/Sáb = 06:00 líquido, com adicional noturno pós-22h', () => {
+    const cfgLeticia = criarConfigEscalaTheBlackLeticia();
+    // 03/12/2026 (Qui Sem A): 16:30–20:00 e 21:00–23:00 (1h janta) -> 05:30 líq. (meta 05:30 -> 0 HE, 0 falta) + 01:09 noturno!
+    const qui = criarDia('2026-12-03', ['16:30', '20:00', '21:00', '23:00']);
+    const resQui = apurarDiaCLT({ dia: qui, config: cfgLeticia }).apurado;
+    expect(resQui.meta_dia_min).toBe(330);
+    expect(resQui.horas_normais_min).toBe(330);
+    expect(resQui.he_50_min).toBe(0);
+    expect(resQui.faltas_min).toBe(0);
+    expect(resQui.adicional_noturno_relogio_min).toBe(60);
+    expect(resQui.adicional_noturno_min).toBe(69);
+
+    // 04/12/2026 (Sex Sem A): 16:30–20:00 e 21:00–23:30 (1h janta) -> 06:00 líq. (meta 06:00 -> 0 HE!) + 01:43 noturno!
+    const sex = criarDia('2026-12-04', ['16:30', '20:00', '21:00', '23:30']);
+    const resSex = apurarDiaCLT({ dia: sex, config: cfgLeticia }).apurado;
+    expect(resSex.meta_dia_min).toBe(360);
+    expect(resSex.horas_normais_min).toBe(360);
+    expect(resSex.he_50_min).toBe(0);
+    expect(resSex.adicional_noturno_relogio_min).toBe(90);
+    expect(resSex.adicional_noturno_min).toBe(103);
+  });
+
+  it('Trabalho na folga da Samira + troca validada pelo gestor (Luiz/Igor) compensa automaticamente o dia destino e zera falta/DSR', () => {
+    const cfgSamira = criarConfigEscalaTheBlackSamira({ valor_hora: 18 });
+    // Semana A (30/11/2026): Samira folga SEG (30/11) e QUA (02/12); trabalha TER (01/12).
+    // Cenário 1: Antes da validação -> trabalhou na SEG (folga) e faltou na TER (trabalho) => 2 pendências do gestor!
+    const semValidacao = apurarCompetenciaFuncionario({
+      config: cfgSamira,
+      diasImportados: [
+        criarDia('2026-11-30', ['16:30', '20:00', '21:00', '23:00']), // Trabalhou na folga de Seg
+        criarDia('2026-12-01', []) // Faltou no dia de trabalho de Ter
+      ]
+    });
+    expect(semValidacao.diasApurados[0].status_auditoria_escala).toBe('folga_trabalhada_pendente');
+    expect(semValidacao.diasApurados[0].he_100_min).toBe(330);
+    expect(semValidacao.diasApurados[1].status_auditoria_escala).toBe('falta_pendente_validacao');
+    expect(semValidacao.diasApurados[1].faltas_min).toBe(0); // Horista não sofre desconto duplo!
+    expect(semValidacao.resumo.qtd_pendencias_gestor).toBe(2);
+
+    // Cenário 2: Igor valida que a folga de 30/11 foi TROCADA para 01/12!
+    const diaSegTrocado = criarDia('2026-11-30', ['16:30', '20:00', '21:00', '23:00']);
+    diaSegTrocado.ajuste_manual = {
+      decisao_folga: 'folga_trocada',
+      folga_trocada_para_data: '2026-12-01',
+      validado_por: 'Igor',
+      justificativa: 'Folga trocada de 30/11 para 01/12',
+      alterado_por: 'Igor',
+      data_hora: '2026-12-11T01:00:00Z'
+    };
+
+    const comTroca = apurarCompetenciaFuncionario({
+      config: cfgSamira,
+      diasImportados: [diaSegTrocado, criarDia('2026-12-01', [])]
+    });
+
+    // 30/11 vira dia normal (sem HE de folga!) e 01/12 vira folga compensada automaticamente (sem falta, sem perda de DSR!)
+    expect(comTroca.diasApurados[0].status_auditoria_escala).toBe('folga_trocada_origem');
+    expect(comTroca.diasApurados[0].horas_normais_min).toBe(330);
+    expect(comTroca.diasApurados[0].he_100_min).toBe(0);
+    expect(comTroca.diasApurados[1].status_auditoria_escala).toBe('folga_trocada_destino');
+    expect(comTroca.diasApurados[1].folga_trocada_relacionada_data).toBe('2026-11-30');
+    expect(comTroca.diasApurados[1].faltas_min).toBe(0);
+    expect(comTroca.resumo.qtd_pendencias_gestor).toBe(0);
+    expect(comTroca.resumo.qtd_folgas_trocadas).toBe(1);
   });
 });

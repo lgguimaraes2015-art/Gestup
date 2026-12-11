@@ -60,6 +60,15 @@ description: Diretrizes imutáveis, arquitetura determinística em minutos intei
   - **DSR Horista (`valor_dsr_normais`):** aplicado sobre horas normais de horistas (`valorNormais * (domingosEFeriados / diasUteis)`).
   - **Reflexo DSR (`valor_dsr_reflexo`):** aplicado sobre `(HE 50% + HE 100% + Adicional Noturno) * (domingosEFeriados / diasUteis)` tanto para horistas quanto para mensalistas.
 
+- **Escala Cíclica Contínua (`ciclo_escala` — 4 Semanas A→B→C→D) + Validação do Gestor:**
+  - Suporta ciclo contínuo com data-âncora (`data_inicio_semana_a`): `floor(diffDias / 7) % N`, garantindo continuidade exata em meses de 4 ou 5 semanas (a 5ª semana volta para Semana A).
+  - Suporta meta diferenciada por dia da semana (ex.: The Black — Dom–Qui `05:30` líq., Sex/Sáb `06:00` líq. `+30 min` com 1h de pausa) tanto em Mensalistas (`5x2_ciclica`) quanto em Horistas (`horista_flexivel`).
+  - **Fluxo de Validação do Gestor (Luiz Gustavo / Igor):**
+    - *Trabalhou na folga prevista:* permite confirmar HE da folga OU informar **"Trocada para qual data"** (`folga_trocada_para_data`), convertendo o dia origem para jornada normal e compensando automaticamente o dia destino (sem falta e preservando DSR).
+    - *Falta em dia previsto como TRABALHA:* sinaliza risco de perda de DSR (Art. 6º Lei 605/49) e permite validar como Falta Injustificada (sem desconto duplo em horista), Atestado/Justificada ou Folga Trocada.
+  - Emite **Relatório de Auditoria de Escala & Ponto (PDF)** dedicado via `exportarRelatorioAuditoriaEscalaPDF`.
+  - *Nota:* A trava de domingo quinzenal (Art. 386 CLT) não deve ser ativada até alinhamento futuro.
+
 ## 6. Trava de Segurança & Auditoria Obrigatória
 - **Erros Críticos (🔴):**
   - Batida ímpar (entrada sem saída ou vice-versa).

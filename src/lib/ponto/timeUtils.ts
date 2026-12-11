@@ -1,4 +1,6 @@
 import {
+  DPCicloEscalaConfig,
+  DPCicloSemanaGrade,
   DPConfigPontoFuncionario,
   DPEscalaPonto,
   DPFuncionario,
@@ -209,10 +211,72 @@ export const LABELS_ESCALA_PONTO: Record<DPEscalaPonto, string> = {
   horista_8h: 'Horista 7h–8h (c/ Almoço 1h)',
   '5x2_fixa': 'Mensalista 5×2 Fixa (2 folgas: Sáb/Dom)',
   '5x2_rotativa': 'Mensalista 5×2 Folga Móvel (2 folgas/sem)',
+  '5x2_ciclica': 'Escala 5×2 Cíclica (A/B/C/D Contínua)',
   '6x1_fixa': 'Mensalista 6×1 Fixa (grade por dia, 1 folga)',
   '6x1_rotativa': 'Mensalista 6×1 Rotativa (1 folga/sem)',
   '12x36': 'Escala 12×36 (Art. 59-A CLT)'
 };
+
+/**
+ * Soma (ou subtrai) dias inteiros em uma data ISO YYYY-MM-DD usando UTC estável.
+ */
+export function adicionarDiasISO(dataISO: string, deltaDias: number): string {
+  const [y, m, d] = dataISO.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + deltaDias));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+/**
+ * Dada uma data YYYY-MM-DD e uma configuração de ciclo contínuo (A/B/C/D),
+ * retorna a semana exata do ciclo, o índice (0..N-1) e a meta diária em minutos (0 = folga prevista).
+ */
+export function obterSemanaCicloParaData(
+  dataISO: string,
+  ciclo?: DPCicloEscalaConfig
+): {
+  indiceSemana: number;
+  semana: DPCicloSemanaGrade;
+  metaDiaMin: number;
+  ehFolgaPrevista: boolean;
+} | null {
+  if (!ciclo?.ativo || !ciclo.semanas || ciclo.semanas.length === 0 || !ciclo.data_inicio_semana_a) {
+    return null;
+  }
+  const dowAncora = obterDiaSemanaNumero(ciclo.data_inicio_semana_a);
+  const offsetSegAncora = dowAncora === 0 ? 6 : dowAncora - 1;
+  const segundaAncora = adicionarDiasISO(ciclo.data_inicio_semana_a, -offsetSegAncora);
+  const diffDias = diferencaDiasISO(segundaAncora, dataISO);
+  const semanasPassadas = Math.floor(diffDias / 7);
+  const totalSemanas = ciclo.semanas.length;
+  const indiceSemana = ((semanasPassadas % totalSemanas) + totalSemanas) % totalSemanas;
+  const semana = ciclo.semanas[indiceSemana];
+  const dowData = obterDiaSemanaNumero(dataISO) as keyof DPGradeSemanalMinutos;
+  const metaDiaMin = Math.max(0, Number(semana.grade[dowData] ?? 0));
+  return {
+    indiceSemana,
+    semana,
+    metaDiaMin,
+    ehFolgaPrevista: metaDiaMin === 0
+  };
+}
+
+export function criarCicloEscalaPadrao5x2(): DPCicloEscalaConfig {
+  const baseDia: DPGradeSemanalMinutos = { 0: 330, 1: 0, 2: 330, 3: 330, 4: 0, 5: 360, 6: 360 };
+  return {
+    ativo: true,
+    nome: 'Escala 5×2 Cíclica (4 Semanas A–D)',
+    data_inicio_semana_a: '2026-11-30',
+    semanas: [
+      { label: 'Semana A', grade: { 0: 0, 1: 0, 2: 330, 3: 330, 4: 330, 5: 360, 6: 360 } },
+      { label: 'Semana B', grade: { ...baseDia } },
+      { label: 'Semana C', grade: { 0: 330, 1: 0, 2: 0, 3: 330, 4: 330, 5: 360, 6: 360 } },
+      { label: 'Semana D', grade: { ...baseDia } }
+    ]
+  };
+}
 
 export function obterLabelEscalaPonto(escala?: DPEscalaPonto): string {
   if (!escala) return 'Horista / Padrão';
@@ -355,7 +419,32 @@ export function criarPresetEscalaPonto(
         fator_he_folga_compensada: 50,
         calcular_dsr_horista: false,
         grade_semanal_minutos: undefined,
+        ciclo_escala: undefined,
         regra_he: { ...baseComum.regra_he, domingo_he_100: false }, // Domingo compensado por folga na semana
+        regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
+      };
+
+    case '5x2_ciclica':
+      return {
+        ...baseComum,
+        escala_tipo: '5x2_ciclica',
+        tipo_jornada: 'mensalista_fixa',
+        tipo_remuneracao: atual?.tipo_remuneracao ?? 'mensal',
+        valor_hora: atual?.valor_hora,
+        divisor_mensal: atual?.divisor_mensal || 220,
+        jornada_diaria_minutos: 330, // 05:30 líquido (16:30–23:00 c/ 1h pausa; Sex/Sáb 06:00 na grade do ciclo)
+        pausa_padrao_minutos: 60,
+        descontar_pausa_sem_batida: true,
+        jornada_minima_para_pausa_minutos: 360,
+        horario_habitual_entrada: '16:30',
+        horario_habitual_saida: '23:00',
+        folgas_minimas_semana: 2,
+        carga_semanal_minutos: 1710, // 28h30 líquidas/sem (3x 05:30 + 2x 06:00)
+        fator_he_folga_compensada: 100,
+        calcular_dsr_horista: atual?.tipo_remuneracao === 'horista',
+        grade_semanal_minutos: undefined,
+        ciclo_escala: atual?.ciclo_escala?.ativo ? atual.ciclo_escala : criarCicloEscalaPadrao5x2(),
+        regra_he: { ...baseComum.regra_he, domingo_he_100: false }, // Domingo previsto como trabalho é normal; domingo de folga paga HE 100%
         regra_vr: { ...baseComum.regra_vr, base_calculo: 'liquido', aplicar_tolerancia_clt_vr: true }
       };
 
@@ -456,7 +545,7 @@ export function normalizarConfigPonto(config: DPConfigPontoFuncionario): DPConfi
     escala_tipo: escalaInferida,
     folgas_minimas_semana:
       config.folgas_minimas_semana ??
-      (escalaInferida === '5x2_fixa' || escalaInferida === '5x2_rotativa'
+      (escalaInferida === '5x2_fixa' || escalaInferida === '5x2_rotativa' || escalaInferida === '5x2_ciclica'
         ? 2
         : escalaInferida === '12x36'
         ? 3
@@ -472,6 +561,15 @@ export function normalizarConfigPonto(config: DPConfigPontoFuncionario): DPConfi
     adicional_noturno: { ...config.adicional_noturno },
     grade_semanal_minutos: config.grade_semanal_minutos
       ? { ...config.grade_semanal_minutos }
+      : undefined,
+    ciclo_escala: config.ciclo_escala
+      ? {
+          ...config.ciclo_escala,
+          semanas: config.ciclo_escala.semanas.map((s) => ({
+            ...s,
+            grade: { ...s.grade }
+          }))
+        }
       : undefined
   };
 }

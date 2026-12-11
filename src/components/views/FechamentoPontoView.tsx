@@ -20,8 +20,14 @@ import {
 import { apurarCompetenciaFuncionario, calcularValorHoraBase } from '@/lib/ponto/cltEngine';
 import {
   exportarFechamentoPontoExcel,
+  exportarRelatorioAuditoriaEscalaPDF,
   exportarRelatorioPontoPDF
 } from '@/lib/ponto/exportadoresPonto';
+import {
+  criarConfigEscalaTheBlackLeticia,
+  criarConfigEscalaTheBlackSamira,
+  detectarPerfilTheBlackV1
+} from '@/lib/ponto/escalaTheBlack';
 import { gerarFeriadosNacionaisBrasil, obterFeriadosAplicaveis } from '@/lib/ponto/feriadosBrasil';
 import {
   criarConfigPontoPadrao,
@@ -35,9 +41,11 @@ import { ConfigPontoEditor } from '@/components/ponto/ConfigPontoEditor';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeftRight,
   Calendar,
   CalendarDays,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Download,
   Edit3,
@@ -48,6 +56,7 @@ import {
   History,
   Plus,
   RefreshCw,
+  Repeat,
   Save,
   Scale,
   Settings2,
@@ -187,6 +196,133 @@ export function FechamentoPontoView() {
       fechamentoAtivo.apuracoes[0]
     );
   }, [fechamentoAtivo, apuracaoSelecionadaId]);
+
+  // Estado de validação rápida do gestor (Luiz Gustavo / Igor) para folgas trabalhadas e faltas
+  const [gestorValidador, setGestorValidador] = useState<string>('Luiz Gustavo');
+  const [datasTrocaDraft, setDatasTrocaDraft] = useState<Record<string, string>>({});
+
+  // Auto-alimenta de forma segura e não-destrutiva a Escala Cíclica The Black V1 para Letícia e Samira (NUNCA toca em Luara)
+  const theBlackAutoAplicadoRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (dpFuncionarios.length === 0 || clientes.length === 0) return;
+    for (const f of dpFuncionarios) {
+      if (theBlackAutoAplicadoRef.current.has(f.id)) continue;
+      const emp = clientes.find(c => c.id === f.empresa_id);
+      const perfil = detectarPerfilTheBlackV1(f, emp?.nome);
+      if (!perfil) continue;
+      theBlackAutoAplicadoRef.current.add(f.id);
+      if (f.config_ponto?.ciclo_escala?.ativo) continue;
+
+      const novaConfig =
+        perfil === 'leticia'
+          ? criarConfigEscalaTheBlackLeticia(f.config_ponto)
+          : criarConfigEscalaTheBlackSamira(f.config_ponto);
+
+      updateDPFuncionario(
+        f.id,
+        { config_ponto: novaConfig },
+        {
+          alterado_por: 'GestUp Escala The Black V1',
+          motivo:
+            perfil === 'leticia'
+              ? 'Aplicação da Escala 5×2 Cíclica The Black V1 (Letícia — 4 sem A–D, 1h pausa, Sex/Sáb +30m)'
+              : 'Aplicação da Escala Horista Cíclica The Black V1 (Samira — 4 sem A–D, 1h pausa, Sex/Sáb +30m)'
+        }
+      );
+    }
+  }, [dpFuncionarios, clientes, updateDPFuncionario]);
+
+  const handleAplicarEscalaTheBlackManual = () => {
+    let aplicadas = 0;
+    const nomes: string[] = [];
+    for (const f of dpFuncionarios) {
+      const emp = clientes.find(c => c.id === f.empresa_id);
+      const perfil = detectarPerfilTheBlackV1(f, emp?.nome);
+      if (!perfil) continue;
+      const novaConfig =
+        perfil === 'leticia'
+          ? criarConfigEscalaTheBlackLeticia(f.config_ponto)
+          : criarConfigEscalaTheBlackSamira(f.config_ponto);
+      updateDPFuncionario(
+        f.id,
+        { config_ponto: novaConfig },
+        {
+          alterado_por: gestorValidador || 'Luiz Gustavo',
+          motivo: 'Aplicação manual da Escala Cíclica The Black V1 (PDF oficial: Letícia e Samira)'
+        }
+      );
+      aplicadas += 1;
+      nomes.push(f.nome_completo);
+    }
+    if (aplicadas > 0) {
+      mostrarToast(`Escala The Black V1 aplicada com sucesso para: ${nomes.join(', ')}!`);
+    } else {
+      mostrarToast('Nenhuma funcionária Letícia ou Samira encontrada vinculada à empresa The Black.', 'erro');
+    }
+  };
+
+  // Validação direta do gestor (Luiz Gustavo / Igor) sobre folga trabalhada, troca de folga ou falta
+  const aplicarValidacaoGestorNoDia = (params: {
+    apuracaoId: string;
+    dataDia: string;
+    decisaoFolga?: PontoAjusteManual['decisao_folga'];
+    folgaTrocadaParaData?: string;
+    decisaoFalta?: PontoAjusteManual['decisao_falta'];
+    justificativa: string;
+  }) => {
+    if (!fechamentoAtivo) return;
+    const responsavel = gestorValidador.trim() || 'Luiz Gustavo';
+
+    const atualizado: DPFechamentoPonto = {
+      ...fechamentoAtivo,
+      apuracoes: fechamentoAtivo.apuracoes.map(ap => {
+        if (ap.id !== params.apuracaoId) return ap;
+        const novosDiasImp = ap.dias_importados.map(d => {
+          if (d.data !== params.dataDia) return d;
+          const prevAj = d.ajuste_manual;
+          const novoAjuste: PontoAjusteManual = {
+            batidas_editadas: prevAj?.batidas_editadas,
+            horario_combinado_sem_falta: prevAj?.horario_combinado_sem_falta,
+            forcar_vr: prevAj?.forcar_vr || 'padrao',
+            desconsiderar_dia: prevAj?.desconsiderar_dia,
+            decisao_folga: params.decisaoFolga ?? prevAj?.decisao_folga,
+            folga_trocada_para_data:
+              params.decisaoFolga === 'folga_trocada'
+                ? params.folgaTrocadaParaData
+                : params.decisaoFolga === 'confirmada_he_folga'
+                ? undefined
+                : prevAj?.folga_trocada_para_data,
+            decisao_falta: params.decisaoFalta ?? prevAj?.decisao_falta,
+            validado_por: responsavel,
+            justificativa: params.justificativa,
+            alterado_por: responsavel,
+            data_hora: new Date().toISOString()
+          };
+          return { ...d, ajuste_manual: novoAjuste };
+        });
+
+        const func = dpFuncionarios.find(f => f.id === ap.funcionario_id);
+        const { diasApurados, resumo } = apurarCompetenciaFuncionario({
+          diasImportados: novosDiasImp,
+          config: ap.config_aplicada,
+          funcionario: func,
+          feriadosCustom: dpFeriados,
+          empresaId: fechamentoAtivo.empresa_id
+        });
+        return {
+          ...ap,
+          dias_importados: novosDiasImp,
+          dias_apurados: diasApurados,
+          resumo
+        };
+      }),
+      updated_at: new Date().toISOString()
+    };
+
+    setFechamentoAtivo(atualizado);
+    setAlteracoesNaoSalvas(true);
+    mostrarToast(`Validação registrada por ${responsavel} em ${formatarDataBR(params.dataDia)} e ponto recalculado!`);
+  };
 
   // Auto-abre fechamento específico quando acessado via link direto do robô (?tab=fechamento-ponto&fechamento=<id>)
   const deepLinkAplicadoRef = useRef<string | null>(null);
@@ -801,14 +937,27 @@ export function FechamentoPontoView() {
                   recalcula tudo em minutos inteiros.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={baixarModeloPontomaisCSV}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold border border-slate-200 transition-all shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 text-brand-blue" />
-                <span>Baixar Modelo Pontomais (.csv)</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {empresaAtual?.nome.toLowerCase().includes('black') && (
+                  <button
+                    type="button"
+                    onClick={handleAplicarEscalaTheBlackManual}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-sm transition-all shrink-0"
+                    title="Aplica o ciclo contínuo 4 semanas A–D (PDF V1) apenas para Letícia e Samira"
+                  >
+                    <Repeat className="w-3.5 h-3.5" />
+                    <span>Escala The Black V1 (Letícia &amp; Samira)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={baixarModeloPontomaisCSV}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold border border-slate-200 transition-all shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-brand-blue" />
+                  <span>Baixar Modelo Pontomais (.csv)</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1141,6 +1290,26 @@ export function FechamentoPontoView() {
                       onClick={() => {
                         const emp = clientes.find(c => c.id === fechamentoAtivo.empresa_id);
                         const func = dpFuncionarios.find(f => f.id === apuracaoAtiva.funcionario_id);
+                        exportarRelatorioAuditoriaEscalaPDF({
+                          fechamento: fechamentoAtivo,
+                          apuracao: apuracaoAtiva,
+                          empresa: emp,
+                          funcionario: func
+                        });
+                        mostrarToast(`Relatório de Auditoria de Escala (PDF) gerado para ${apuracaoAtiva.funcionario_nome}!`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold transition-all shadow-sm"
+                      title="Gera PDF de Auditoria com faltas/DSR, folgas trabalhadas e trocas validadas"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>Auditoria PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const emp = clientes.find(c => c.id === fechamentoAtivo.empresa_id);
+                        const func = dpFuncionarios.find(f => f.id === apuracaoAtiva.funcionario_id);
                         exportarRelatorioPontoPDF({
                           fechamento: fechamentoAtivo,
                           apuracao: apuracaoAtiva,
@@ -1152,7 +1321,7 @@ export function FechamentoPontoView() {
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all"
                     >
                       <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>PDF</span>
+                      <span>Espelho PDF</span>
                     </button>
 
                     <button
@@ -1520,6 +1689,304 @@ export function FechamentoPontoView() {
                   </div>
                 )}
 
+              {/* PAINEL INTERATIVO: AUDITORIA DE ESCALA & VALIDAÇÃO DO GESTOR (LUIZ / IGOR) */}
+              {(() => {
+                const ocorrenciasEscala = apuracaoAtiva.dias_apurados.filter(
+                  d =>
+                    d.status_auditoria_escala &&
+                    d.status_auditoria_escala !== 'conforme'
+                );
+                const temCiclo = Boolean(apuracaoAtiva.config_aplicada.ciclo_escala?.ativo);
+                if (!temCiclo && ocorrenciasEscala.length === 0) return null;
+
+                const pendencias = apuracaoAtiva.resumo.qtd_pendencias_gestor || 0;
+
+                return (
+                  <div className="bg-white border-2 border-orange-200 rounded-3xl p-4 sm:p-5 shadow-subtle space-y-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-9 h-9 rounded-2xl bg-orange-100 text-orange-700 flex items-center justify-center shrink-0">
+                          <ClipboardCheck className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="text-sm font-extrabold text-slate-900">
+                              Auditoria de Escala &amp; Validação do Gestor
+                            </h4>
+                            {pendencias > 0 ? (
+                              <span className="px-2.5 py-0.5 rounded-full bg-orange-600 text-white text-[11px] font-extrabold">
+                                {pendencias} aguardando validação
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">
+                                ✓ Tudo validado
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Confirme trabalhos em dia de folga (HE vs. folga trocada + data destino) e faltas em dia de trabalho (perda de DSR — Art. 6º Lei 605/49) antes de emitir o Relatório de Auditoria.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-500">Validando como:</span>
+                        {['Luiz Gustavo', 'Igor'].map(nomeG => (
+                          <button
+                            key={nomeG}
+                            type="button"
+                            onClick={() => setGestorValidador(nomeG)}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                              gestorValidador === nomeG
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {nomeG}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const emp = clientes.find(c => c.id === fechamentoAtivo.empresa_id);
+                            const func = dpFuncionarios.find(f => f.id === apuracaoAtiva.funcionario_id);
+                            exportarRelatorioAuditoriaEscalaPDF({
+                              fechamento: fechamentoAtivo,
+                              apuracao: apuracaoAtiva,
+                              empresa: emp,
+                              funcionario: func
+                            });
+                            mostrarToast(`Relatório de Auditoria (PDF) gerado!`);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-sm transition-all"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>Gerar Relatório de Auditoria (PDF)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {ocorrenciasEscala.length === 0 ? (
+                      <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          Nenhuma divergência entre a escala programada ({apuracaoAtiva.config_aplicada.ciclo_escala?.nome || 'Escala'}) e as batidas importadas neste período.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {ocorrenciasEscala.map(dia => {
+                          const ehOcorrenciaFolga =
+                            dia.status_auditoria_escala === 'folga_trabalhada_pendente' ||
+                            dia.status_auditoria_escala === 'folga_trabalhada_confirmada' ||
+                            dia.status_auditoria_escala === 'folga_trocada_origem';
+
+                          const keyDraft = `${apuracaoAtiva.id}:${dia.data}`;
+                          const dataTrocaAtual =
+                            datasTrocaDraft[keyDraft] ?? dia.folga_trocada_relacionada_data ?? '';
+
+                          return (
+                            <div
+                              key={dia.data}
+                              className={`p-3.5 rounded-2xl border flex flex-col xl:flex-row xl:items-center justify-between gap-3 ${
+                                dia.status_auditoria_escala === 'folga_trabalhada_pendente' ||
+                                dia.status_auditoria_escala === 'falta_pendente_validacao'
+                                  ? 'bg-amber-50/70 border-amber-300'
+                                  : dia.status_auditoria_escala === 'falta_injustificada_dsr'
+                                  ? 'bg-red-50/70 border-red-300'
+                                  : 'bg-emerald-50/50 border-emerald-200'
+                              }`}
+                            >
+                              <div className="space-y-1 text-xs">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-mono font-extrabold text-slate-900">
+                                    {formatarDataBR(dia.data)} ({obterNomeDiaSemanaCurto(dia.data)})
+                                  </span>
+                                  {dia.semana_ciclo_label && (
+                                    <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">
+                                      {dia.semana_ciclo_label}
+                                    </span>
+                                  )}
+                                  {ehOcorrenciaFolga ? (
+                                    <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-900 text-[10px] font-extrabold">
+                                      Programado: FOLGA • Trabalhou {dia.batidas_efetivas.join('–')} ({formatarMinutosParaHHMM(dia.tempo_liquido_min)})
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-900 text-[10px] font-extrabold">
+                                      Programado: TRABALHA (Meta {formatarMinutosParaHHMM(dia.meta_dia_min || 0)}) • Sem batidas
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p className="text-[11px] text-slate-700 font-medium">
+                                  {dia.status_auditoria_escala === 'folga_trabalhada_pendente' && (
+                                    <>Este dia estava programado como <strong>FOLGA</strong>. Realmente trabalhou na folga (pagar HE) ou a folga foi trocada para outro dia?</>
+                                  )}
+                                  {dia.status_auditoria_escala === 'folga_trabalhada_confirmada' && (
+                                    <span className="text-emerald-800 font-bold">
+                                      ✓ Validado por {dia.validado_por || 'Gestor'}: Trabalhou na folga (não foi trocada) — HE aplicada.
+                                    </span>
+                                  )}
+                                  {dia.status_auditoria_escala === 'folga_trocada_origem' && (
+                                    <span className="text-blue-800 font-bold">
+                                      ⇄ Validado por {dia.validado_por || 'Gestor'}: Folga trocada para{' '}
+                                      {dia.folga_trocada_relacionada_data
+                                        ? formatarDataBR(dia.folga_trocada_relacionada_data)
+                                        : 'outra data'}{' '}
+                                      — apurado como dia normal (sem HE de folga).
+                                    </span>
+                                  )}
+                                  {dia.status_auditoria_escala === 'falta_pendente_validacao' && (
+                                    <>Faltou em dia previsto como <strong>TRABALHA</strong>. <strong>Aviso de perda de DSR (Art. 6º Lei 605/49)</strong> caso seja falta injustificada.</>
+                                  )}
+                                  {dia.status_auditoria_escala === 'falta_injustificada_dsr' && (
+                                    <span className="text-red-800 font-bold">
+                                      ✗ Confirmado por {dia.validado_por || 'Gestor'}: Falta injustificada — PERDA DE DSR (Art. 6º Lei 605/49).
+                                    </span>
+                                  )}
+                                  {dia.status_auditoria_escala === 'falta_justificada' && (
+                                    <span className="text-emerald-800 font-bold">
+                                      📄 Validado por {dia.validado_por || 'Gestor'}: Falta justificada / Atestado — DSR preservado.
+                                    </span>
+                                  )}
+                                  {dia.status_auditoria_escala === 'folga_trocada_destino' && (
+                                    <span className="text-blue-800 font-bold">
+                                      ⇄ Compensada automaticamente por troca de folga (trabalhou em{' '}
+                                      {dia.folga_trocada_relacionada_data
+                                        ? formatarDataBR(dia.folga_trocada_relacionada_data)
+                                        : 'outro dia'}
+                                      ) — sem falta e DSR preservado.
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+
+                              {/* Botões de Ação Rápida do Gestor */}
+                              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                                {ehOcorrenciaFolga ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        aplicarValidacaoGestorNoDia({
+                                          apuracaoId: apuracaoAtiva.id,
+                                          dataDia: dia.data,
+                                          decisaoFolga: 'confirmada_he_folga',
+                                          justificativa: `Gestor (${gestorValidador}) confirmou: era folga e trabalhou sem troca`
+                                        })
+                                      }
+                                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border ${
+                                        dia.status_auditoria_escala === 'folga_trabalhada_confirmada'
+                                          ? 'bg-emerald-600 text-white border-emerald-700'
+                                          : 'bg-white hover:bg-emerald-600 hover:text-white text-slate-800 border-slate-300'
+                                      }`}
+                                    >
+                                      ✓ Sim, trabalhou na folga (HE)
+                                    </button>
+
+                                    <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-2 py-1">
+                                      <ArrowLeftRight className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+                                      <span className="text-[10px] font-bold text-slate-600">Trocada p/:</span>
+                                      <input
+                                        type="date"
+                                        value={dataTrocaAtual}
+                                        onChange={(e) =>
+                                          setDatasTrocaDraft(prev => ({
+                                            ...prev,
+                                            [keyDraft]: e.target.value
+                                          }))
+                                        }
+                                        className="text-[11px] font-mono border-none bg-transparent focus:outline-none text-slate-900 font-bold"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!dataTrocaAtual) {
+                                            mostrarToast('Selecione para qual data a folga foi trocada.', 'erro');
+                                            return;
+                                          }
+                                          aplicarValidacaoGestorNoDia({
+                                            apuracaoId: apuracaoAtiva.id,
+                                            dataDia: dia.data,
+                                            decisaoFolga: 'folga_trocada',
+                                            folgaTrocadaParaData: dataTrocaAtual,
+                                            justificativa: `Gestor (${gestorValidador}) validou troca de folga para ${formatarDataBR(dataTrocaAtual)}`
+                                          });
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-brand-blue hover:bg-brand-blue-hover text-white text-[10px] font-extrabold transition-all"
+                                      >
+                                        Confirmar Troca
+                                      </button>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        aplicarValidacaoGestorNoDia({
+                                          apuracaoId: apuracaoAtiva.id,
+                                          dataDia: dia.data,
+                                          decisaoFalta: 'falta_injustificada_perde_dsr',
+                                          justificativa: `Gestor (${gestorValidador}) confirmou falta injustificada (Perda de DSR — Art. 6º Lei 605/49)`
+                                        })
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all border ${
+                                        dia.status_auditoria_escala === 'falta_injustificada_dsr'
+                                          ? 'bg-red-600 text-white border-red-700'
+                                          : 'bg-white hover:bg-red-600 hover:text-white text-red-700 border-red-300'
+                                      }`}
+                                    >
+                                      ✗ Falta Injustificada (Perde DSR)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        aplicarValidacaoGestorNoDia({
+                                          apuracaoId: apuracaoAtiva.id,
+                                          dataDia: dia.data,
+                                          decisaoFalta: 'falta_justificada_atestado',
+                                          justificativa: `Gestor (${gestorValidador}) validou falta justificada / atestado (DSR preservado)`
+                                        })
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all border ${
+                                        dia.status_auditoria_escala === 'falta_justificada'
+                                          ? 'bg-emerald-600 text-white border-emerald-700'
+                                          : 'bg-white hover:bg-emerald-600 hover:text-white text-slate-700 border-slate-300'
+                                      }`}
+                                    >
+                                      📄 Atestado / Justificada
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        aplicarValidacaoGestorNoDia({
+                                          apuracaoId: apuracaoAtiva.id,
+                                          dataDia: dia.data,
+                                          decisaoFalta: 'folga_compensada_troca',
+                                          justificativa: `Gestor (${gestorValidador}) validou dia como folga compensada por troca`
+                                        })
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all border ${
+                                        dia.status_auditoria_escala === 'folga_trocada_destino'
+                                          ? 'bg-brand-blue text-white border-blue-700'
+                                          : 'bg-white hover:bg-brand-blue hover:text-white text-slate-700 border-slate-300'
+                                      }`}
+                                    >
+                                      ⇄ Folga Trocada
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* TABELA ANALÍTICA DIA A DIA */}
               <div className="bg-white border border-slate-200 rounded-3xl shadow-subtle overflow-hidden">
                 {/* Barra de Filtros da Tabela */}
@@ -1630,6 +2097,16 @@ export function FechamentoPontoView() {
                                 </p>
                               )}
                               <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                                {dia.semana_ciclo_label && (
+                                  <span className="px-1.5 py-0.2 rounded bg-slate-800 text-white text-[9px] font-extrabold">
+                                    {dia.semana_ciclo_label.replace('Semana ', 'Sem ')}
+                                  </span>
+                                )}
+                                {dia.previsto_escala === 'trabalho' && (dia.meta_dia_min || 0) > 0 && (
+                                  <span className="px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 text-[9px] font-mono font-bold">
+                                    Meta {formatarMinutosParaHHMM(dia.meta_dia_min || 0)}
+                                  </span>
+                                )}
                                 {dia.tipo_dia === 'folga_escala' && (
                                   <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
                                     Folga Escala
@@ -1638,6 +2115,16 @@ export function FechamentoPontoView() {
                                 {dia.tipo_dia === 'dsr' && !dia.eh_feriado && (
                                   <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-700 text-[9px] font-extrabold">
                                     DSR
+                                  </span>
+                                )}
+                                {dia.status_auditoria_escala === 'folga_trocada_origem' && (
+                                  <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 text-[9px] font-extrabold">
+                                    ⇄ Trocada p/ {dia.folga_trocada_relacionada_data ? formatarDataBR(dia.folga_trocada_relacionada_data).slice(0, 5) : '?'}
+                                  </span>
+                                )}
+                                {dia.status_auditoria_escala === 'folga_trocada_destino' && (
+                                  <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 text-[9px] font-extrabold">
+                                    ⇄ Comp. Troca
                                   </span>
                                 )}
                                 {(dia.dias_consecutivos_trabalhados || 0) >= 7 && (

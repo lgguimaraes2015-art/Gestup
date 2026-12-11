@@ -1,15 +1,27 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { DPConfigPontoFuncionario, DPEscalaPonto, DPGradeSemanalMinutos } from '@/types';
+import {
+  DPCicloEscalaConfig,
+  DPConfigPontoFuncionario,
+  DPEscalaPonto,
+  DPGradeSemanalMinutos
+} from '@/types';
 import { calcularValorHoraBase } from '@/lib/ponto/cltEngine';
 import {
+  criarCicloEscalaPadrao5x2,
   criarGradeSemanalPadrao,
   criarPresetEscalaPonto,
   formatarMinutosParaHHMM,
   normalizarConfigPonto,
   parseDuracaoParaMinutos
 } from '@/lib/ponto/timeUtils';
+import {
+  criarConfigEscalaTheBlackLeticia,
+  criarConfigEscalaTheBlackSamira,
+  META_DOM_QUI_THE_BLACK_MIN,
+  META_SEX_SAB_THE_BLACK_MIN
+} from '@/lib/ponto/escalaTheBlack';
 import {
   CalendarDays,
   Clock,
@@ -18,7 +30,8 @@ import {
   Zap,
   Sparkles,
   ShieldCheck,
-  Scale
+  Scale,
+  Repeat
 } from 'lucide-react';
 
 interface ConfigPontoEditorProps {
@@ -54,6 +67,12 @@ const ESCALAS_CARDS: {
     subtitulo: 'Seg–Sex 08:48 • Sáb/Dom folga'
   },
   {
+    id: '5x2_ciclica',
+    titulo: '5×2 Cíclica A–D',
+    subtitulo: '4 sem contínuas • Sex/Sáb +30m',
+    destaque: true
+  },
+  {
     id: '5x2_rotativa',
     titulo: '5×2 Folga Móvel',
     subtitulo: '2 folgas/sem móveis'
@@ -83,6 +102,17 @@ const DIAS_SEMANA_GRADE: { key: keyof DPGradeSemanalMinutos; label: string }[] =
   { key: 4, label: 'Qui' },
   { key: 5, label: 'Sex' },
   { key: 6, label: 'Sáb' }
+];
+
+// Ordem Seg -> Dom igual ao PDF oficial da escala cíclica The Black
+const DIAS_CICLO_SEG_DOM: { key: keyof DPGradeSemanalMinutos; label: string; curto: string }[] = [
+  { key: 1, label: 'SEG', curto: 'seg' },
+  { key: 2, label: 'TER', curto: 'ter' },
+  { key: 3, label: 'QUA', curto: 'qua' },
+  { key: 4, label: 'QUI', curto: 'qui' },
+  { key: 5, label: 'SEX', curto: 'sex' },
+  { key: 6, label: 'SÁB', curto: 'sáb' },
+  { key: 0, label: 'DOM', curto: 'dom' }
 ];
 
 export function ConfigPontoEditor({ value, onChange, salarioBase = 0 }: ConfigPontoEditorProps) {
@@ -161,6 +191,50 @@ export function ConfigPontoEditor({ value, onChange, salarioBase = 0 }: ConfigPo
     ? Object.values(cfg.grade_semanal_minutos).reduce((acc, m) => acc + m, 0)
     : cfg.carga_semanal_minutos || 2640;
 
+  const atualizarCiclo = (proximo: DPCicloEscalaConfig | undefined) => {
+    onChange({
+      ...cfg,
+      ciclo_escala: proximo
+    });
+  };
+
+  const toggleDiaNoCiclo = (semanaIdx: number, diaKey: keyof DPGradeSemanalMinutos) => {
+    const cicloAtual = cfg.ciclo_escala?.ativo ? cfg.ciclo_escala : criarCicloEscalaPadrao5x2();
+    const novasSemanas = cicloAtual.semanas.map((sem, idx) => {
+      if (idx !== semanaIdx) return sem;
+      const atualMin = sem.grade[diaKey] || 0;
+      const ehSexOuSab = diaKey === 5 || diaKey === 6;
+      const metaPadrao = ehSexOuSab ? META_SEX_SAB_THE_BLACK_MIN : META_DOM_QUI_THE_BLACK_MIN;
+      return {
+        ...sem,
+        grade: {
+          ...sem.grade,
+          [diaKey]: atualMin > 0 ? 0 : metaPadrao
+        }
+      };
+    });
+    atualizarCiclo({ ...cicloAtual, ativo: true, semanas: novasSemanas });
+  };
+
+  const alterarMinutosDiaCiclo = (
+    semanaIdx: number,
+    diaKey: keyof DPGradeSemanalMinutos,
+    minutos: number
+  ) => {
+    const cicloAtual = cfg.ciclo_escala?.ativo ? cfg.ciclo_escala : criarCicloEscalaPadrao5x2();
+    const novasSemanas = cicloAtual.semanas.map((sem, idx) => {
+      if (idx !== semanaIdx) return sem;
+      return {
+        ...sem,
+        grade: {
+          ...sem.grade,
+          [diaKey]: Math.max(0, minutos)
+        }
+      };
+    });
+    atualizarCiclo({ ...cicloAtual, ativo: true, semanas: novasSemanas });
+  };
+
   return (
     <div className="space-y-4">
       {/* 0. Seletor de Escala CLT / Horista + Valor-Hora Calculado */}
@@ -173,7 +247,7 @@ export function ConfigPontoEditor({ value, onChange, salarioBase = 0 }: ConfigPo
                 Escala de Trabalho &amp; Regime CLT
               </p>
               <p className="text-[11px] text-slate-400">
-                Selecione o modelo para calibrar folgas, grade semanal, intrajornada e DSR automaticamente
+                Selecione o modelo para calibrar folgas, ciclo contínuo A–D, grade semanal, intrajornada e DSR
               </p>
             </div>
           </div>
@@ -184,7 +258,7 @@ export function ConfigPontoEditor({ value, onChange, salarioBase = 0 }: ConfigPo
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
           {ESCALAS_CARDS.map((card) => {
             const selecionada = escalaAtiva === card.id;
             return (
@@ -215,6 +289,181 @@ export function ConfigPontoEditor({ value, onChange, salarioBase = 0 }: ConfigPo
             );
           })}
         </div>
+      </div>
+
+      {/* Bloco de Escala Cíclica Contínua (Semanas A / B / C / D — The Black V1 e compatíveis) */}
+      <div className="bg-orange-50/50 border border-orange-200/90 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Repeat className="w-4 h-4 text-orange-600 shrink-0" />
+            <div>
+              <h4 className="text-xs font-bold text-orange-950 uppercase tracking-wider">
+                Escala Cíclica Contínua (4 Semanas A→B→C→D • 5ª semana volta p/ A)
+              </h4>
+              <p className="text-[11px] text-orange-900/75">
+                Define exatamente quais dias são TRABALHA ou FOLGA em cada semana do ciclo + meta diferenciada Sex/Sáb (+30 min). Funciona em Mensalistas e Horistas.
+              </p>
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-orange-950 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.ciclo_escala?.ativo)}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  atualizarCiclo(cfg.ciclo_escala || criarCicloEscalaPadrao5x2());
+                } else {
+                  atualizarCiclo(cfg.ciclo_escala ? { ...cfg.ciclo_escala, ativo: false } : undefined);
+                }
+              }}
+              className="rounded border-orange-300 text-orange-600"
+            />
+            Ativar Ciclo A–D
+          </label>
+        </div>
+
+        {/* Atalhos Oficiais The Black V1 (Letícia & Samira) */}
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <span className="text-[10px] font-extrabold uppercase tracking-wider text-orange-800">
+            Presets The Black (PDF V1 • 1h pausa • Sex/Sáb +30m):
+          </span>
+          <button
+            type="button"
+            onClick={() => onChange(criarConfigEscalaTheBlackLeticia(cfg, cfg.ciclo_escala?.data_inicio_semana_a))}
+            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-brand-blue text-white text-[11px] font-bold transition-all"
+          >
+            Letícia — Cozinha (5×2 Cíclica)
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange(criarConfigEscalaTheBlackSamira(cfg, cfg.ciclo_escala?.data_inicio_semana_a))}
+            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-brand-blue text-white text-[11px] font-bold transition-all"
+          >
+            Samira — Salão (Horista Cíclica)
+          </button>
+        </div>
+
+        {cfg.ciclo_escala?.ativo && (
+          <div className="space-y-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Segunda-feira que inicia a Semana A (Data-Âncora Contínua)
+                </label>
+                <input
+                  type="date"
+                  value={cfg.ciclo_escala.data_inicio_semana_a}
+                  onChange={(e) =>
+                    atualizarCiclo({
+                      ...cfg.ciclo_escala!,
+                      data_inicio_semana_a: e.target.value || '2026-11-30'
+                    })
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono font-bold bg-white border border-orange-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Nome do Ciclo / Escala
+                </label>
+                <input
+                  type="text"
+                  value={cfg.ciclo_escala.nome || ''}
+                  onChange={(e) =>
+                    atualizarCiclo({
+                      ...cfg.ciclo_escala!,
+                      nome: e.target.value
+                    })
+                  }
+                  placeholder="Ex: The Black — 5×2 Ciclo 4 Semanas V1"
+                  className="w-full px-3 py-2 text-xs bg-white border border-orange-200 rounded-xl font-medium"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-orange-200 rounded-xl bg-white">
+              <table className="w-full text-left border-collapse min-w-[640px]">
+                <thead>
+                  <tr className="bg-slate-900 text-white text-[10px] uppercase tracking-wider">
+                    <th className="py-2 px-3 font-bold">Semana</th>
+                    {DIAS_CICLO_SEG_DOM.map((d) => (
+                      <th
+                        key={d.key}
+                        className={`py-2 px-1.5 text-center font-bold ${
+                          d.key === 0 ? 'bg-amber-400 text-slate-950' : ''
+                        }`}
+                      >
+                        {d.label}
+                      </th>
+                    ))}
+                    <th className="py-2 px-3 font-bold text-right">Folgas</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {cfg.ciclo_escala.semanas.map((sem, semIdx) => {
+                    const folgasResumo = DIAS_CICLO_SEG_DOM.filter((d) => (sem.grade[d.key] || 0) === 0)
+                      .map((d) => d.curto)
+                      .join(', ');
+                    return (
+                      <tr key={`${sem.label}-${semIdx}`} className="hover:bg-slate-50/70">
+                        <td className="py-2 px-3 font-extrabold text-slate-900 whitespace-nowrap">
+                          {sem.label}
+                        </td>
+                        {DIAS_CICLO_SEG_DOM.map((d) => {
+                          const mins = sem.grade[d.key] || 0;
+                          const ehFolga = mins === 0;
+                          return (
+                            <td key={d.key} className="py-1.5 px-1 text-center">
+                              <button
+                                type="button"
+                                onClick={() => toggleDiaNoCiclo(semIdx, d.key)}
+                                className={`w-full px-1.5 py-1.5 rounded-lg text-[10px] font-extrabold transition-all border ${
+                                  ehFolga
+                                    ? 'bg-orange-500 text-white border-orange-600 hover:bg-orange-600'
+                                    : 'bg-slate-800 text-white border-slate-900 hover:bg-slate-700'
+                                }`}
+                                title={
+                                  ehFolga
+                                    ? 'FOLGA prevista — clique para alternar para TRABALHA'
+                                    : `TRABALHA (Meta ${formatarMinutosParaHHMM(mins)}) — clique para alternar para FOLGA`
+                                }
+                              >
+                                {ehFolga ? '✖ FOLGA' : `● ${formatarMinutosParaHHMM(mins)}`}
+                              </button>
+                              {!ehFolga && (
+                                <select
+                                  value={mins}
+                                  onChange={(e) =>
+                                    alterarMinutosDiaCiclo(semIdx, d.key, parseInt(e.target.value, 10) || 330)
+                                  }
+                                  className="mt-1 w-full text-[9px] font-mono bg-slate-50 border border-slate-200 rounded px-0.5 py-0.5 text-slate-700"
+                                  title="Meta líquida do dia (após intervalo)"
+                                >
+                                  <option value={330}>05:30</option>
+                                  <option value={360}>06:00</option>
+                                  <option value={440}>07:20</option>
+                                  <option value={480}>08:00</option>
+                                  <option value={528}>08:48</option>
+                                </select>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="py-2 px-3 text-right text-[11px] font-bold text-orange-800 whitespace-nowrap">
+                          {folgasResumo || 'Nenhuma'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-[10px] text-orange-900/80">
+              Clique em qualquer célula para alternar entre <strong>● TRABALHA</strong> e <strong>✖ FOLGA</strong>. Sex/Sáb usam meta <strong>06:00 (+30 min)</strong> e Dom–Qui <strong>05:30</strong> (turno 16:30–23:00/23:30 com 1h de intervalo).
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Grade Semanal Editável (Dom..Sáb) para 5x2 Fixa e 6x1 Fixa */}

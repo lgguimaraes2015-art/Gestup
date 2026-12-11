@@ -898,6 +898,7 @@ export type DPEscalaPonto =
   | 'horista_8h'
   | '5x2_fixa'
   | '5x2_rotativa'
+  | '5x2_ciclica'
   | '6x1_fixa'
   | '6x1_rotativa'
   | '12x36';
@@ -916,6 +917,25 @@ export interface DPGradeSemanalMinutos {
   4: number;
   5: number;
   6: number;
+}
+
+/**
+ * Semana individual dentro de um ciclo contínuo de escala (ex.: Semana A, B, C, D).
+ */
+export interface DPCicloSemanaGrade {
+  label: string; // Ex: 'Semana A'
+  grade: DPGradeSemanalMinutos; // 0 = Folga Prevista; >0 = Meta líquida em minutos (ex: 330 Dom–Qui, 360 Sex/Sáb)
+}
+
+/**
+ * Escala cíclica contínua de N semanas (ex.: ciclo de 4 semanas A->B->C->D, onde a 5ª volta para A).
+ * Usa data_inicio_semana_a (segunda-feira âncora) para calcular deterministicamente a semana em qualquer mês/ano.
+ */
+export interface DPCicloEscalaConfig {
+  ativo: boolean;
+  nome?: string;
+  data_inicio_semana_a: string; // YYYY-MM-DD (Segunda-feira que inicia a Semana A)
+  semanas: DPCicloSemanaGrade[];
 }
 
 export interface DPRegraVR {
@@ -961,6 +981,7 @@ export interface DPConfigPontoFuncionario {
   // Extensão de Escalas CLT, Folgas Semanais, Intrajornada e DSR (campos opcionais retrocompatíveis)
   escala_tipo?: DPEscalaPonto;
   grade_semanal_minutos?: DPGradeSemanalMinutos; // Usado em escalas fixas (5x2_fixa, 6x1_fixa)
+  ciclo_escala?: DPCicloEscalaConfig; // Escala cíclica contínua (ex.: 4 semanas A/B/C/D com data-âncora)
   folgas_minimas_semana?: number; // Ex: 2 na 5x2, 1 na 6x1/horista
   carga_semanal_minutos?: number; // Ex: 2640 (44h), 2400 (40h), 2160 (36h)
   fator_he_folga_compensada?: 50 | 100; // Ex: Sábado trabalhado na 5x2 (50% ou 100% conforme CCT)
@@ -1024,11 +1045,26 @@ export interface PontoSemanaAuditoria {
   alerta_resumo?: string;
 }
 
+export type PontoDecisaoFolgaTrabalhada =
+  | 'pendente_validacao'
+  | 'confirmada_he_folga'
+  | 'folga_trocada';
+
+export type PontoDecisaoFaltaDiaUtil =
+  | 'pendente_validacao'
+  | 'falta_injustificada_perde_dsr'
+  | 'falta_justificada_atestado'
+  | 'folga_compensada_troca';
+
 export interface PontoAjusteManual {
   batidas_editadas?: string[]; // Lista ordenada de HH:MM
   horario_combinado_sem_falta?: boolean;
   forcar_vr?: 'padrao' | 'pagar' | 'nao_pagar';
   desconsiderar_dia?: boolean;
+  decisao_folga?: PontoDecisaoFolgaTrabalhada; // Validação do gestor quando trabalhou em dia de folga da escala
+  folga_trocada_para_data?: string; // YYYY-MM-DD (data destino quando decisao_folga === 'folga_trocada')
+  decisao_falta?: PontoDecisaoFaltaDiaUtil; // Validação do gestor quando faltou em dia útil previsto
+  validado_por?: string; // Ex: 'Luiz Gustavo', 'Igor'
   justificativa: string;
   alterado_por: string;
   data_hora: string;
@@ -1050,6 +1086,19 @@ export interface PontoDiaApurado {
   eh_feriado: boolean;
   feriado_nome?: string;
   tipo_dia?: 'util' | 'folga_escala' | 'dsr' | 'feriado';
+  semana_ciclo_label?: string; // Ex: 'Semana A', 'Semana B', 'Semana C', 'Semana D'
+  previsto_escala?: 'trabalho' | 'folga'; // O que estava programado no ciclo/grade antes de trocas
+  status_auditoria_escala?:
+    | 'conforme'
+    | 'folga_trabalhada_pendente'
+    | 'folga_trabalhada_confirmada'
+    | 'folga_trocada_origem'
+    | 'folga_trocada_destino'
+    | 'falta_pendente_validacao'
+    | 'falta_injustificada_dsr'
+    | 'falta_justificada';
+  folga_trocada_relacionada_data?: string; // YYYY-MM-DD (data par da troca de folga)
+  validado_por?: string; // Gestor que validou a ocorrência (Luiz Gustavo / Igor)
   meta_dia_min?: number;
   intrajornada_suprimida_min?: number;
   dias_consecutivos_trabalhados?: number;
@@ -1103,6 +1152,10 @@ export interface PontoResumoFinanceiro {
   passivo_intrajornada_estimado?: number; // Alerta de risco trabalhista (não somado à folha normal)
   domingos_trabalhados_mes?: number;
   domingos_folgados_mes?: number;
+  qtd_pendencias_gestor?: number; // Dias de folga trabalhada ou falta aguardando validação do gestor (Luiz/Igor)
+  qtd_faltas_perda_dsr?: number; // Faltas injustificadas em dia útil com alerta de perda de DSR
+  qtd_folgas_trabalhadas_confirmadas?: number;
+  qtd_folgas_trocadas?: number;
   semanas_auditoria?: PontoSemanaAuditoria[];
 }
 
